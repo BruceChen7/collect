@@ -24,5 +24,11 @@ key.properties
 coverage.out
 *.log
 
-# Local agent context archive (kept on disk, not versioned)
-.pi/
+# Local agent context archive (kept on disk; only the project verification skill is versioned)
+.pi/*
+!.pi/skills/
+.pi/skills/*
+!.pi/skills/verify-collect/
+
+# Python helper bytecode
+__pycache__/
