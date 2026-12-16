@@ -90,11 +90,11 @@ func (a *app) saveRaindropToken(value string) {
 				if errors.Is(err, core.ErrSecretsUnavailable) {
 					msg += "（当前平台没有安全存储，请用环境变量 RAINDROP_TOKEN。）"
 				}
-				a.setFeedback(msg)
+				a.setRaindropFeedback(msg)
 				return
 			}
-			a.closeSettings()
-			a.setFeedback("Raindrop token 已存入系统钥匙串，之后点「同步 Raindrop」即可使用。")
+			a.tokenDraft.Set("")
+			a.setRaindropFeedback("Raindrop token 已存入系统钥匙串，之后点「同步 Raindrop」即可使用。")
 		})
 	}()
 }
@@ -109,10 +109,10 @@ func (a *app) clearRaindropToken() {
 			a.tokenState.Set(state)
 			a.secretSaved.Set(saved)
 			if err != nil {
-				a.setFeedback("清除 Raindrop token 失败：" + err.Error())
+				a.setRaindropFeedback("清除 Raindrop token 失败：" + err.Error())
 				return
 			}
-			a.setFeedback("已清除保存的 Raindrop token。")
+			a.setRaindropFeedback("已清除保存的 Raindrop token。")
 		})
 	}()
 }
@@ -166,7 +166,7 @@ func (a *app) pickTelegramExport() {
 	}, func(files []core.File, err error) {
 		if err != nil {
 			msg := "选择文件失败：" + err.Error()
-			cx.Post(func() { a.setFeedback(msg) })
+			cx.Post(func() { a.setTelegramFeedback(msg) })
 			return
 		}
 		if len(files) == 0 {
@@ -177,14 +177,14 @@ func (a *app) pickTelegramExport() {
 			rc, err := f.Open()
 			if err != nil {
 				msg := "Telegram 导入失败：读取所选文件失败：" + err.Error()
-				cx.Post(func() { a.setFeedback(msg) })
+				cx.Post(func() { a.setTelegramFeedback(msg) })
 				return
 			}
 			data, err := io.ReadAll(rc)
 			rc.Close()
 			if err != nil {
 				msg := "Telegram 导入失败：读取所选文件失败：" + err.Error()
-				cx.Post(func() { a.setFeedback(msg) })
+				cx.Post(func() { a.setTelegramFeedback(msg) })
 				return
 			}
 			cx.Post(func() { a.importTelegramBytes(data, nil) })
@@ -192,7 +192,7 @@ func (a *app) pickTelegramExport() {
 		}
 		if f.Path == "" {
 			msg := "Telegram 导入失败：所选文件没有可读路径。"
-			cx.Post(func() { a.setFeedback(msg) })
+			cx.Post(func() { a.setTelegramFeedback(msg) })
 			return
 		}
 		path := f.Path
@@ -202,7 +202,7 @@ func (a *app) pickTelegramExport() {
 			go func() {
 				if err := a.updateSettings(func(s *settings) { s.TelegramExportPath = path }); err != nil {
 					cx.Post(func() {
-						a.setFeedback(importMsg + "但记住导出路径失败：" + err.Error())
+						a.setTelegramFeedback(importMsg + "但记住导出路径失败：" + err.Error())
 					})
 				}
 			}()

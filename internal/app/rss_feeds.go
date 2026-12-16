@@ -25,12 +25,12 @@ func (a *app) addFeed() {
 		return
 	}
 	if !validFeedURL(urlStr) {
-		a.setFeedback("RSS 订阅无效：请输入 http/https 订阅地址。")
+		a.setRSSFeedFeedback("RSS 订阅无效：请输入 http/https 订阅地址。")
 		return
 	}
 	for _, f := range a.feedsSig.Get() {
 		if f.URL == urlStr {
-			a.setFeedback("已订阅过：" + urlStr)
+			a.setRSSFeedFeedback("已订阅过：" + urlStr)
 			return
 		}
 	}
@@ -49,20 +49,20 @@ func (a *app) addFeed() {
 		})
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("添加订阅失败：" + err.Error())
+				a.setRSSFeedFeedback("添加订阅失败：" + err.Error())
 				return
 			}
 			if rerr := a.reloadFeedsFromDisk(); rerr != nil {
-				a.setFeedback("添加订阅失败：" + rerr.Error())
+				a.setRSSFeedFeedback("添加订阅失败：" + rerr.Error())
 				return
 			}
 			if !added {
-				a.setFeedback("已订阅过：" + urlStr)
+				a.setRSSFeedFeedback("已订阅过：" + urlStr)
 				return
 			}
 			a.rssURLDraft.Set("")
 			a.rssTitleDraft.Set("")
-			a.setFeedback("已添加订阅：" + urlStr)
+			a.setRSSFeedFeedback("已添加订阅：" + urlStr)
 		})
 	}()
 }
@@ -81,14 +81,14 @@ func (a *app) deleteFeed(feedURL string) {
 		})
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("删除订阅失败：" + err.Error())
+				a.setRSSFeedFeedback("删除订阅失败：" + err.Error())
 				return
 			}
 			if rerr := a.reloadFeedsFromDisk(); rerr != nil {
-				a.setFeedback("删除订阅失败：" + rerr.Error())
+				a.setRSSFeedFeedback("删除订阅失败：" + rerr.Error())
 				return
 			}
-			a.setFeedback("已删除订阅：" + feedURL)
+			a.setRSSFeedFeedback("已删除订阅：" + feedURL)
 		})
 	}()
 }
@@ -123,14 +123,14 @@ func (a *app) importFeeds(feeds []rss.Feed) {
 		})
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("OPML 导入失败：" + err.Error())
+				a.setRSSFeedFeedback("OPML 导入失败：" + err.Error())
 				return
 			}
 			if rerr := a.reloadFeedsFromDisk(); rerr != nil {
-				a.setFeedback("OPML 导入失败：" + rerr.Error())
+				a.setRSSFeedFeedback("OPML 导入失败：" + rerr.Error())
 				return
 			}
-			a.setFeedback(fmt.Sprintf("OPML 导入完成：新增 %d 条，重复跳过 %d 条，无效 %d 条。", added, duplicate, invalid))
+			a.setRSSFeedFeedback(fmt.Sprintf("OPML 导入完成：新增 %d 条，重复跳过 %d 条，无效 %d 条。", added, duplicate, invalid))
 		})
 	}()
 }
@@ -141,7 +141,7 @@ func (a *app) importOPMLBytes(data []byte) {
 		feeds, err := rss.ParseOPML(data)
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("OPML 导入失败：" + err.Error())
+				a.setRSSFeedFeedback("OPML 导入失败：" + err.Error())
 				return
 			}
 			a.importFeeds(feeds)
@@ -154,13 +154,13 @@ func (a *app) importOPMLFile(path string) {
 	go func() {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			cx.Post(func() { a.setFeedback("OPML 导入失败：读取所选文件失败：" + err.Error()) })
+			cx.Post(func() { a.setRSSFeedFeedback("OPML 导入失败：读取所选文件失败：" + err.Error()) })
 			return
 		}
 		feeds, err := rss.ParseOPML(data)
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("OPML 导入失败：" + err.Error())
+				a.setRSSFeedFeedback("OPML 导入失败：" + err.Error())
 				return
 			}
 			a.importFeeds(feeds)
@@ -177,7 +177,7 @@ func (a *app) pickOPML() {
 	}, func(files []core.File, err error) {
 		if err != nil {
 			msg := "选择文件失败：" + err.Error()
-			cx.Post(func() { a.setFeedback(msg) })
+			cx.Post(func() { a.setRSSFeedFeedback(msg) })
 			return
 		}
 		if len(files) == 0 {
@@ -188,14 +188,14 @@ func (a *app) pickOPML() {
 			rc, err := f.Open()
 			if err != nil {
 				msg := "OPML 导入失败：读取所选文件失败：" + err.Error()
-				cx.Post(func() { a.setFeedback(msg) })
+				cx.Post(func() { a.setRSSFeedFeedback(msg) })
 				return
 			}
 			data, err := io.ReadAll(rc)
 			rc.Close()
 			if err != nil {
 				msg := "OPML 导入失败：读取所选文件失败：" + err.Error()
-				cx.Post(func() { a.setFeedback(msg) })
+				cx.Post(func() { a.setRSSFeedFeedback(msg) })
 				return
 			}
 			cx.Post(func() { a.importOPMLBytes(data) })
@@ -203,7 +203,7 @@ func (a *app) pickOPML() {
 		}
 		if f.Path == "" {
 			msg := "OPML 导入失败：所选文件没有可读路径。"
-			cx.Post(func() { a.setFeedback(msg) })
+			cx.Post(func() { a.setRSSFeedFeedback(msg) })
 			return
 		}
 		path := f.Path
@@ -215,7 +215,7 @@ func (a *app) saveRSSInterval() {
 	text := strings.TrimSpace(a.rssIntervalDraft.Get())
 	minutes, err := parsePollInterval(text)
 	if err != nil {
-		a.setFeedback("RSS 定时轮询保存失败：间隔必须是 0 或正整数分钟。")
+		a.setRSSIntervalFeedback("RSS 定时轮询保存失败：间隔必须是 0 或正整数分钟。")
 		return
 	}
 	cx := a.cx
@@ -225,16 +225,16 @@ func (a *app) saveRSSInterval() {
 		})
 		cx.Post(func() {
 			if err != nil {
-				a.setFeedback("RSS 定时轮询保存失败：" + err.Error())
+				a.setRSSIntervalFeedback("RSS 定时轮询保存失败：" + err.Error())
 				return
 			}
 			a.cfg.RSSPollIntervalMinutes = minutes
 			a.rssIntervalDraft.Set(strconv.Itoa(minutes))
 			if minutes == 0 {
-				a.setFeedback("RSS 定时轮询已关闭。")
+				a.setRSSIntervalFeedback("RSS 定时轮询已关闭。")
 				return
 			}
-			a.setFeedback("RSS 定时轮询已设为每 " + strconv.Itoa(minutes) + " 分钟。")
+			a.setRSSIntervalFeedback("RSS 定时轮询已设为每 " + strconv.Itoa(minutes) + " 分钟。")
 		})
 	}()
 }
@@ -250,13 +250,13 @@ func (a *app) exportOPML() {
 		cx.Post(func() {
 			switch {
 			case err != nil:
-				a.setFeedback("导出 OPML 失败：" + err.Error())
+				a.setRSSFeedFeedback("导出 OPML 失败：" + err.Error())
 			case !saved:
-				a.setFeedback("已取消导出 OPML。")
+				a.setRSSFeedFeedback("已取消导出 OPML。")
 			case path != "":
-				a.setFeedback("OPML 已导出：" + path)
+				a.setRSSFeedFeedback("OPML 已导出：" + path)
 			default:
-				a.setFeedback("OPML 导出完成。")
+				a.setRSSFeedFeedback("OPML 导出完成。")
 			}
 		})
 	})

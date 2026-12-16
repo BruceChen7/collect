@@ -1,6 +1,14 @@
 name: collect
 id: dev.nsgo.collect
-version: 0.1.0
+version: 0.1.1
+
+release:
+  github: BruceChen7/collect
+
+updates:
+  key: o3asPoaamW7qSqcOUvdfWpaPjaSuxh9lqw35MOp1mTI=
+  automatic: true
+  interval: 24h
 
 # macOS and iOS use assets/AppIcon.icon with Xcode 26 or later. macOS also
 # accepts assets/AppIcon.icns; with older Xcode it uses that .icns, then

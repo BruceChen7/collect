@@ -53,6 +53,23 @@ func waitText(t *testing.T, app *nsgotest.App, text string) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:" + text) })
 }
 
+func openSettingsPane(t *testing.T, app *nsgotest.App, pane string) {
+	t.Helper()
+	app.Press("id:settingsButton")
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:settingsTab-" + pane) })
+	app.Press("id:settingsTab-" + pane)
+	switch pane {
+	case "telegram":
+		waitText(t, app, "Telegram 账号")
+	case "rss":
+		waitText(t, app, "定时轮询")
+	case "update":
+		waitText(t, app, "在线升级")
+	default:
+		waitText(t, app, "Raindrop Test token")
+	}
+}
+
 func TestDesktopFilterAndStar(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
@@ -108,6 +125,256 @@ func TestPickTokenResolution(t *testing.T) {
 	if got := pickTelegramPath("", ""); got != "" {
 		t.Errorf("pickTelegramPath empty = %q", got)
 	}
+}
+
+func TestSettingsTabNavigation(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	if app.Exists("id:telegramApiID") {
+		t.Fatal("telegram fields should not mount while viewing raindrop")
+	}
+	app.Press("id:settingsTab-telegram")
+	waitText(t, app, "Telegram 账号")
+	if app.Exists("id:raindropToken") {
+		t.Fatal("raindrop pane should unmount after switching to telegram")
+	}
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	if app.Exists("id:telegramApiID") {
+		t.Fatal("telegram pane should unmount after switching to rss")
+	}
+	app.Press("id:closeSettings")
+	app.Press("id:settingsButton")
+	waitText(t, app, "定时轮询")
+}
+
+func TestSettingsMobileOverviewAndDetail(t *testing.T) {
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "设置")
+	if app.Exists("id:raindropToken") {
+		t.Fatal("mobile settings should open on the overview, not a detail pane")
+	}
+	app.Press("id:settingsTab-telegram")
+	waitText(t, app, "Telegram 账号")
+	if !app.Exists("id:settingsBack") {
+		t.Fatal("mobile detail should offer back navigation")
+	}
+	app.Press("id:settingsBack")
+	waitText(t, app, "设置")
+	app.Press("id:closeSettings")
+	app.Press("id:settingsButton")
+	waitText(t, app, "设置")
+	if app.Exists("id:telegramApiID") {
+		t.Fatal("reopening settings on mobile should return to the overview")
+	}
+}
+
+func TestSettingsSaveTokenStaysInline(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Type("id:raindropToken", "inline-token")
+	app.Press("id:saveToken")
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, v := range app.Secrets.Items() {
+			if v == "inline-token" {
+				return true
+			}
+		}
+		return false
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
+	})
+	if !app.Exists("id:raindropToken") {
+		t.Fatal("settings dialog closed after saving token")
+	}
+	if !app.Exists("id:clearToken") {
+		t.Fatal("clear token button missing after inline save")
+	}
+	if app.Enabled("id:saveToken") {
+		t.Fatal("save token should disable after a successful save clears the draft")
+	}
+}
+
+func TestTelegramCredsCollapseAndEdit(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "telegram")
+	app.Type("id:telegramApiID", "123456")
+	app.Type("id:telegramApiHash", "hash-secret")
+	app.Press("id:saveTelegramCreds")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:editTelegramCreds") })
+	if app.Exists("id:telegramApiID") {
+		t.Fatal("saved credentials should collapse into a summary row")
+	}
+	if !app.Exists("text:API 凭据已保存") {
+		t.Fatal("saved credentials summary missing")
+	}
+	app.Press("id:editTelegramCreds")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramApiID") })
+	if app.Exists("text:API 凭据已保存") {
+		t.Fatal("credential summary should hide while editing")
+	}
+}
+
+func TestSettingsRaindropDirtyState(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{"raindrop_token": "seeded-token"}),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "raindrop")
+	waitText(t, app, "已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
+	app.Type("id:raindropToken", "replacement-token")
+	waitText(t, app, "待保存")
+	waitText(t, app, "已修改 · 点击保存后替换钥匙串中的 token")
+	app.Clear("id:raindropToken")
+	waitText(t, app, "已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
+	waitText(t, app, "已保存")
+}
+
+func TestSettingsFeedbackScopedByPane(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "telegram")
+	app.Type("id:telegramApiID", "123456")
+	app.Type("id:telegramApiHash", "hash-secret")
+	app.Press("id:saveTelegramCreds")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram api 凭据已保存（api_hash 在系统钥匙串中）。")
+	})
+	if !app.Exists("id:settingsMessage") {
+		t.Fatal("telegram feedback banner missing on telegram pane")
+	}
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	if app.Exists("id:settingsMessage") {
+		t.Fatal("telegram feedback leaked into the rss pane")
+	}
+	app.Type("id:newFeedURL", "ftp://example.com/x")
+	app.Press("id:addFeedBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 订阅无效：请输入 http/https 订阅地址。")
+	})
+	if !app.Exists("id:rssFeedMsg") {
+		t.Fatal("rss add feedback should render inline in the feed section")
+	}
+	app.Press("id:settingsTab-raindrop")
+	waitText(t, app, "Raindrop Test token")
+	if app.Exists("id:rssFeedMsg") {
+		t.Fatal("rss inline feedback leaked into the raindrop pane")
+	}
+}
+
+func TestSettingsRSSIntervalFeedbackInline(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "rss")
+	app.Type("id:rssInterval", "-5")
+	app.Press("id:saveRSSInterval")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 定时轮询保存失败：间隔必须是 0 或正整数分钟。")
+	})
+	if !app.Exists("id:rssIntervalMsg") {
+		t.Fatal("interval validation should render inline under the interval card")
+	}
+	app.Clear("id:rssInterval")
+	app.Type("id:rssInterval", "15")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:rssIntervalMsg") })
+	app.Press("id:saveRSSInterval")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 定时轮询已设为每 15 分钟。")
+	})
+	if !app.Exists("id:rssIntervalMsg") || !app.Exists("text:每 15 分钟") {
+		t.Fatal("saved interval should update inline message and status pill")
+	}
+}
+
+func TestSettingsMobileFullScreenAndGeometry(t *testing.T) {
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "设置")
+	dlg := app.Find("id:settingsDialog")
+	if dlg.Frame.Size.Width != 390 || dlg.Frame.Size.Height != 844 {
+		t.Fatalf("mobile settings dialog frame = %v, want full window 390x844", dlg.Frame.Size)
+	}
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	if h := app.Find("id:saveRSSInterval").Frame.Size.Height; h != 44 {
+		t.Fatalf("mobile button height = %v, want 44", h)
+	}
+	if h := app.Find("id:rssInterval").Frame.Size.Height; h != 44 {
+		t.Fatalf("mobile input height = %v, want 44", h)
+	}
+	if !app.Exists("text:添加订阅") {
+		t.Fatal("mobile add-subscription button should use the mobile copy")
+	}
+}
+
+func TestSettingsDesktopGeometry(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	if h := app.Find("id:raindropToken").Frame.Size.Height; h != 32 {
+		t.Fatalf("desktop input height = %v, want 32", h)
+	}
+	if h := app.Find("id:saveToken").Frame.Size.Height; h != 32 {
+		t.Fatalf("desktop button height = %v, want 32", h)
+	}
+	if w := app.Find("id:settingsDialog").Frame.Size.Width; w != 820 {
+		t.Fatalf("desktop settings width = %v, want 820", w)
+	}
+}
+
+func TestSettingsTabKeyboardNavigation(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Focus("id:settingsTab-raindrop")
+	app.Key("down")
+	waitText(t, app, "Telegram 账号")
+	app.Key("down")
+	waitText(t, app, "定时轮询")
+	app.Key("down")
+	waitText(t, app, "在线升级")
+	app.Key("up")
+	waitText(t, app, "定时轮询")
+	app.Key("up")
+	waitText(t, app, "Telegram 账号")
+	app.Key("home")
+	waitText(t, app, "Raindrop Test token")
 }
 
 func TestSettingsFileRoundTrip(t *testing.T) {
@@ -326,8 +593,7 @@ func TestSettingsSaveTelegramCreds(t *testing.T) {
 	)
 	waitText(t, app, "统一收藏箱")
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret-1")
 	app.Press("id:saveTelegramCreds")
@@ -352,13 +618,20 @@ func TestTelegramLoginRequiresCreds(t *testing.T) {
 	)
 	waitText(t, app, "统一收藏箱")
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
-	app.Type("id:telegramPhone", "+8613800000000")
-	app.Press("id:telegramLoginBtn")
-	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:Telegram 登录失败：先在上方保存 api_id/api_hash。")
-	})
+	openSettingsPane(t, app, "telegram")
+	if app.Exists("id:telegramLoginBtn") {
+		t.Fatal("phone login step should stay hidden until api credentials are saved")
+	}
+	if !app.Exists("id:telegramApiID") {
+		t.Fatal("credential fields should be the active first step")
+	}
+	app.Type("id:telegramApiID", "123456")
+	app.Type("id:telegramApiHash", "hash-secret")
+	app.Press("id:saveTelegramCreds")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramLoginBtn") })
+	if app.Exists("id:telegramApiID") {
+		t.Fatal("credential form should collapse after save")
+	}
 }
 
 func TestCopyLinkFeedbackWording(t *testing.T) {
@@ -515,8 +788,7 @@ func TestRSSIntervalSavePersists(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	app.Type("id:rssInterval", "15")
 	app.Press("id:saveRSSInterval")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -633,14 +905,40 @@ func TestScreenshotSettings(t *testing.T) {
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Screenshot("desktop-settings")
+	app.Press("id:settingsTab-telegram")
+	waitText(t, app, "Telegram 账号")
+	app.Screenshot("desktop-settings-telegram")
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	app.Screenshot("desktop-settings-rss")
+	app.Press("id:settingsTab-update")
+	waitText(t, app, "在线升级")
+	app.Screenshot("desktop-settings-update")
 }
 
 func TestScreenshotMobileSettings(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
 	app.Press("id:settingsButton")
+	waitText(t, app, "设置")
+	app.Screenshot("mobile-settings-overview")
+	app.Press("id:settingsTab-raindrop")
 	waitText(t, app, "Raindrop Test token")
 	app.Screenshot("mobile-settings")
+	app.Press("id:settingsBack")
+	waitText(t, app, "设置")
+	app.Press("id:settingsTab-telegram")
+	waitText(t, app, "Telegram 账号")
+	app.Screenshot("mobile-settings-telegram")
+	app.Press("id:settingsBack")
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	app.Screenshot("mobile-settings-rss")
+	app.Press("id:settingsBack")
+	waitText(t, app, "设置")
+	app.Press("id:settingsTab-update")
+	waitText(t, app, "在线升级")
+	app.Screenshot("mobile-settings-update")
 }
 
 func TestScreenshotDesktop(t *testing.T) {
@@ -748,8 +1046,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
 	app.Press("id:saveTelegramCreds")
@@ -854,8 +1151,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 		t.Fatalf("fetch calls after seed failure = %d, want 0", gotCalls)
 	}
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
 	app.Press("id:saveTelegramCreds")
@@ -935,8 +1231,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 	}
 	settingsPath := filepath.Join(dataDir, "settings.json")
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
 	app.Press("id:saveTelegramCreds")
@@ -1007,8 +1302,7 @@ func TestTelegramBadSessionKeyShowsLoginForm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
 	app.Press("id:saveTelegramCreds")
@@ -1121,8 +1415,7 @@ func TestRSSFeedInvalidAndDuplicateFeedback(t *testing.T) {
 		return err == nil && s.FeedsSeeded && len(s.Feeds) == 2
 	})
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	waitText(t, app, "2 个订阅")
 
 	app.Type("id:newFeedURL", "ftp://example.com/x")
@@ -1156,8 +1449,7 @@ func TestRSSFeedURLFocusGuardsShortcuts(t *testing.T) {
 	if app.Exists("text:已星标") {
 		t.Fatal("selected demo item unexpectedly starred before typing")
 	}
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	app.Type("id:newFeedURL", "https://example.com/sjk-feed.xml")
 	if got := app.Find("id:newFeedURL").Text; got != "https://example.com/sjk-feed.xml" {
 		t.Fatalf("newFeedURL text = %q, want typed URL", got)
@@ -1189,8 +1481,7 @@ func TestRSSFeedAddAndDelete(t *testing.T) {
 			feedURLPresent(s.Feeds, "https://github.com/nsgo-dev/nsgo/releases.atom")
 	})
 
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	waitText(t, app, "2 个订阅")
 
 	app.Type("id:newFeedURL", "https://example.com/feed.xml")
@@ -1519,7 +1810,7 @@ func TestRSSDeleteDuringFetchDoesNotResurrect(t *testing.T) {
 	app.Press("text:同步 RSS（本地轮询）")
 	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
 
-	app.Press("id:settingsButton")
+	openSettingsPane(t, app, "rss")
 	waitText(t, app, "Gated Feed")
 	app.Press("id:deleteFeed-0")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -1554,8 +1845,7 @@ func TestRSSOPMLImportViaPicker(t *testing.T) {
 	app.PickFiles = func(r nsgotest.FilePick) []core.File {
 		return []core.File{{Path: opmlPath}}
 	}
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	app.Press("id:importOPML")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:https://example.com/one.xml") && app.Exists("text:https://example.com/two.xml")
@@ -1579,8 +1869,7 @@ func TestRSSOPMLImportTemporaryDuplicatesAndInvalid(t *testing.T) {
 	app.PickFiles = func(r nsgotest.FilePick) []core.File {
 		return []core.File{{Path: opmlPath, Temporary: true}}
 	}
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	app.Press("id:importOPML")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:OPML 导入完成：新增 3 条，重复跳过 2 条，无效 1 条。")
@@ -1605,8 +1894,7 @@ func TestRSSOPMLExportViaSaver(t *testing.T) {
 		mu.Unlock()
 		return outPath
 	}
-	app.Press("id:settingsButton")
-	waitText(t, app, "RSS 订阅")
+	openSettingsPane(t, app, "rss")
 	app.Press("id:exportOPML")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:OPML 已导出：" + outPath)
@@ -1908,8 +2196,7 @@ func TestTelegramSavedSessionStaysLoggedInWhenSyncFails(t *testing.T) {
 	if app.Exists("text:导入 Telegram 导出") {
 		t.Fatal("saved session still shows export-import label")
 	}
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:已登录：同步时增量补齐 Saved Messages（打开 App 也会自动补齐一次）。")
 	})
@@ -1933,8 +2220,7 @@ func TestTelegramLoginStateWhenAPIIDWithoutHash(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:api_id 已保存，但读不到 api_hash（系统钥匙串中未找到或无法访问）；请重新填写 api_hash 并保存。")
 	})
@@ -2121,8 +2407,7 @@ func TestTelegramLogoutClearsLocalSession(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。")
 	})
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramLogout") })
 	app.Press("id:telegramLogout")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -2171,8 +2456,7 @@ func TestTelegramLogoutServerFailureKeepsSession(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。")
 	})
-	app.Press("id:settingsButton")
-	waitText(t, app, "Telegram 账号")
+	openSettingsPane(t, app, "telegram")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramLogout") })
 	app.Press("id:telegramLogout")
 	app.WaitUntil(3*time.Second, func() bool {

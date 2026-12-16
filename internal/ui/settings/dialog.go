@@ -1,14 +1,12 @@
 package settings
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"collect/internal/model"
 	"collect/internal/ui/kit"
 )
 
@@ -20,6 +18,7 @@ type FeedRow struct {
 type TokenProps struct {
 	Draft     func() string
 	SetDraft  func(string)
+	State     func() string
 	StateText func() string
 	Saved     func() bool
 	OnSave    func()
@@ -29,6 +28,9 @@ type TokenProps struct {
 type TelegramProps struct {
 	StateText        func() string
 	ShowLoginForm    func() bool
+	CredsSaved       func() bool
+	EditingCreds     func() bool
+	OnEditCreds      func()
 	APIIDDraft       func() string
 	SetAPIIDDraft    func(string)
 	APIHashDraft     func() string
@@ -61,6 +63,9 @@ type RSSProps struct {
 	SetTitleDraft    func(string)
 	IntervalDraft    func() string
 	SetIntervalDraft func(string)
+	IntervalSaved    func() string
+	FeedMessage      func() string
+	IntervalMessage  func() string
 	OnAdd            func()
 	OnDelete         func(string)
 	OnPickOPML       func()
@@ -71,264 +76,398 @@ type RSSProps struct {
 type Props struct {
 	Open         func() bool
 	OnOpenChange func(bool, base.Reason)
+	Compact      func() bool
+	Pane         func() string
+	SetPane      func(string)
 	Message      func() string
+	MessagePane  func() string
 	OnClose      func()
 	SetEditing   func(bool)
 	Token        TokenProps
 	Telegram     TelegramProps
 	RSS          RSSProps
+	Update       UpdateProps
 }
 
+const (
+	PaneRaindrop = "raindrop"
+	PaneTelegram = "telegram"
+	PaneRSS      = "rss"
+	PaneUpdate   = "update"
+)
+
 func Dialog(cx *core.Scope, p Props) core.Node {
-	colors := ui.ColorsOf(cx)
 	return ui.Dialog{
 		TestID:       "settingsDialog",
-		Title:        "设置",
-		Description:  "凭据只存系统钥匙串，不写入普通存储；环境变量仅作开发覆盖，优先于钥匙串。",
+		Label:        "设置",
+		Bare:         true,
 		Open:         p.Open,
 		OnOpenChange: p.OnOpenChange,
+		StyleFunc: func() core.Style {
+			colors := ui.ColorsOf(cx)
+			win := cx.Env().Window()
+			if p.Compact() {
+				return core.Style{
+					Width: core.Pt(win.Width), Height: core.Pt(win.Height),
+					MaxWidth: core.Pt(win.Width), MaxHeight: core.Pt(win.Height),
+					CornerRadius: 0, BorderWidth: 0,
+					Background: colors.Background(), BorderColor: colors.Border(),
+				}
+			}
+			w, h := core.Points(win.Width-40), core.Points(win.Height-40)
+			if w > 820 {
+				w = 820
+			}
+			if w < 320 {
+				w = 320
+			}
+			if h > 600 {
+				h = 600
+			}
+			if h < 320 {
+				h = 320
+			}
+			return core.Style{Width: core.Pt(w), Height: core.Pt(h), CornerRadius: desktopDialogRadius, Background: colors.Background(), BorderColor: colors.Border()}
+		},
 		Children: []core.Node{
-			ui.ScrollView{
-				TestID:       "settingsScroll",
-				ContentStyle: core.Style{Gap: 12},
-				Children: []core.Node{
-					core.Show{
-						When: func() bool { return p.Message() != "" },
-						Then: func(*core.Scope) core.Node {
-							return kit.Txtf(cx, func() string { return p.Message() }, 12, core.FontWeightNormal, colors.Muted)
-						},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				if p.Compact() {
+					return mobileShell(cx, p)
+				}
+				return desktopShell(cx, p)
+			}),
+		},
+	}
+}
+
+func desktopShell(cx *core.Scope, p Props) core.Node {
+	pg := page{cx: cx, p: p}
+	pane := func() string {
+		if v := p.Pane(); v != "" {
+			return v
+		}
+		return PaneRaindrop
+	}
+	refs := map[string]*core.Ref{
+		PaneRaindrop: {},
+		PaneTelegram: {},
+		PaneRSS:      {},
+		PaneUpdate:   {},
+	}
+	return row(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+		rail(cx, pg, refs),
+		kit.Divider(cx),
+		core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{
+					FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0),
+					Position: core.Relative, Background: ui.ColorsOf(cx).Background(),
+				}
+			},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Position: core.Absolute, Top: core.Pt(14), Right: core.Pt(14), ZIndex: 2},
+					Children: []core.Node{ui.IconButton{
+						Icon: lucide.X, Label: "关闭设置", TestID: "closeSettings", OnPress: p.OnClose,
+					}},
+				},
+				ui.ScrollView{
+					TestID: "settingsScroll",
+					Style:  core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
+					ContentStyle: core.Style{
+						Padding: core.Symmetric(22, 26),
 					},
-					kit.Txt(cx, "Raindrop Test token", 13, core.FontWeightSemibold, colors.Text),
-					ui.Input{
-						TestID:      "raindropToken",
-						Masked:      true,
-						Placeholder: "粘贴 app.raindrop.io → Settings → Integrations 的 Test token",
-						Value:       p.Token.Draft,
-						OnChange:    p.Token.SetDraft,
-						OnFocus:     func() { p.SetEditing(true) },
-						OnBlur:      func() { p.SetEditing(false) },
-					},
-					kit.Txtf(cx, p.Token.StateText, 12, core.FontWeightNormal, colors.Muted),
-					core.Show{
-						When: p.Token.Saved,
-						Then: func(*core.Scope) core.Node {
-							return ui.Button{
-								Text: "清除已保存的 token", Variant: ui.ButtonGhost, TestID: "clearToken",
-								OnPress: p.Token.OnClear,
-							}
-						},
-					},
-					core.View{Style: core.Style{Height: core.Pt(10)}},
-					kit.Txt(cx, "Telegram 账号", 13, core.FontWeightSemibold, colors.Text),
-					kit.Txtf(cx, p.Telegram.StateText, 12, core.FontWeightNormal, colors.Muted),
-					core.Show{
-						When: p.Telegram.ShowLoginForm,
-						Then: func(*core.Scope) core.Node {
-							return kit.Col(core.Style{Gap: 6},
-								ui.Input{
-									TestID:      "telegramApiID",
-									Placeholder: "api_id（my.telegram.org → API development tools 申请）",
-									Value:       p.Telegram.APIIDDraft,
-									OnChange:    p.Telegram.SetAPIIDDraft,
-									OnFocus:     func() { p.SetEditing(true) },
-									OnBlur:      func() { p.SetEditing(false) },
-								},
-								ui.Input{
-									TestID:      "telegramApiHash",
-									Masked:      true,
-									Placeholder: "api_hash",
-									Value:       p.Telegram.APIHashDraft,
-									OnChange:    p.Telegram.SetAPIHashDraft,
-									OnFocus:     func() { p.SetEditing(true) },
-									OnBlur:      func() { p.SetEditing(false) },
-								},
-								ui.Button{
-									Text: "保存 api 凭据", Variant: ui.ButtonSecondary, TestID: "saveTelegramCreds",
-									Disabled: func() bool { return strings.TrimSpace(p.Telegram.APIIDDraft()) == "" },
-									OnPress:  p.Telegram.OnSaveCreds,
-								},
-								ui.Input{
-									TestID:      "telegramPhone",
-									Placeholder: "手机号（含国家区号，如 +8613800000000）",
-									Value:       p.Telegram.PhoneDraft,
-									OnChange:    p.Telegram.SetPhoneDraft,
-									OnFocus:     func() { p.SetEditing(true) },
-									OnBlur:      func() { p.SetEditing(false) },
-								},
-								core.Show{
-									When: p.Telegram.Idle,
-									Then: func(*core.Scope) core.Node {
-										return ui.Button{
-											Text: "开始登录（发送验证码）", Variant: ui.ButtonSecondary, Icon: lucide.Send,
-											TestID:   "telegramLoginBtn",
-											Disabled: func() bool { return strings.TrimSpace(p.Telegram.PhoneDraft()) == "" },
-											OnPress:  p.Telegram.OnStartLogin,
-										}
-									},
-								},
-								core.Show{
-									When: p.Telegram.WaitingCode,
-									Then: func(*core.Scope) core.Node {
-										return kit.Col(core.Style{Gap: 6},
-											ui.Input{
-												TestID:      "telegramCode",
-												Placeholder: "Telegram 验证码",
-												Value:       p.Telegram.CodeDraft,
-												OnChange:    p.Telegram.SetCodeDraft,
-												OnFocus:     func() { p.SetEditing(true) },
-												OnBlur:      func() { p.SetEditing(false) },
-											},
-											ui.Button{
-												Text: "提交验证码", Variant: ui.ButtonPrimary, TestID: "submitTelegramCode",
-												Disabled: func() bool { return strings.TrimSpace(p.Telegram.CodeDraft()) == "" },
-												OnPress:  p.Telegram.OnSubmitCode,
-											},
-										)
-									},
-								},
-								core.Show{
-									When: p.Telegram.WaitingPassword,
-									Then: func(*core.Scope) core.Node {
-										return kit.Col(core.Style{Gap: 6},
-											ui.Input{
-												TestID:      "telegramPassword",
-												Masked:      true,
-												Placeholder: "两步验证密码",
-												Value:       p.Telegram.PassDraft,
-												OnChange:    p.Telegram.SetPassDraft,
-												OnFocus:     func() { p.SetEditing(true) },
-												OnBlur:      func() { p.SetEditing(false) },
-											},
-											ui.Button{
-												Text: "提交密码", Variant: ui.ButtonPrimary, TestID: "submitTelegramPassword",
-												Disabled: func() bool { return strings.TrimSpace(p.Telegram.PassDraft()) == "" },
-												OnPress:  p.Telegram.OnSubmitPassword,
-											},
-										)
-									},
-								},
-								core.Show{
-									When: func() bool { return !p.Telegram.Idle() },
-									Then: func(*core.Scope) core.Node {
-										return ui.Button{
-											Text: "取消登录", Variant: ui.ButtonGhost, TestID: "cancelTelegramLogin",
-											OnPress: p.Telegram.OnCancelLogin,
-										}
-									},
-								},
-							)
-						},
-					},
-					core.Show{
-						When: p.Telegram.SessionSaved,
-						Then: func(*core.Scope) core.Node {
-							return ui.Button{
-								Text: "退出 Telegram 登录", Variant: ui.ButtonGhost, TestID: "telegramLogout",
-								OnPress: p.Telegram.OnLogout,
-							}
-						},
-					},
-					core.View{Style: core.Style{Height: core.Pt(8)}},
-					kit.Txt(cx, "或用导出文件导入（兜底）", 13, core.FontWeightSemibold, colors.Text),
-					kit.Txtf(cx, p.Telegram.PathText, 12, core.FontWeightNormal, colors.Muted),
-					ui.Button{
-						Text: "选择导出文件…", Variant: ui.ButtonSecondary, Icon: lucide.FolderOpen,
-						TestID:  "pickTelegram",
-						OnPress: p.Telegram.OnPickExport,
-					},
-					core.View{Style: core.Style{Height: core.Pt(10)}},
-					kit.Txt(cx, "RSS 订阅", 13, core.FontWeightSemibold, colors.Text),
-					kit.Txtf(cx, func() string {
-						if n := len(p.RSS.Feeds()); n > 0 {
-							return fmt.Sprintf("%d 个订阅", n)
-						}
-						return "还没有订阅"
-					}, 12, core.FontWeightNormal, colors.Muted),
-					core.Each(
-						p.RSS.Feeds,
-						func(f FeedRow) string { return f.URL },
-						func(cx2 *core.Scope, item func() FeedRow, index func() int) core.Node {
-							idx := core.Untracked(cx2, index)
-							return kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter},
-								kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-									kit.Txtf(cx2, func() string {
-										f := item()
-										if f.Title != "" {
-											return f.Title
-										}
-										return f.URL
-									}, 12.5, core.FontWeightSemibold, colors.Text),
-									core.Show{
-										When: func() bool {
-											f := item()
-											return f.Title != "" && f.Title != f.URL
-										},
-										Then: func(*core.Scope) core.Node {
-											return kit.Txtf(cx2, func() string { return item().URL }, 11, core.FontWeightNormal, colors.Muted)
-										},
-									},
-								),
-								core.View{Style: core.Style{FlexGrow: 1}},
-								ui.Button{
-									Text: "删除", Variant: ui.ButtonGhost, TestID: fmt.Sprintf("deleteFeed-%d", idx),
-									OnPress: func() { p.RSS.OnDelete(item().URL) },
-								},
-							)
-						}),
-					ui.Input{
-						TestID:      "newFeedURL",
-						Placeholder: "feed URL，如 https://example.com/feed.xml",
-						Value:       p.RSS.URLDraft,
-						OnChange:    p.RSS.SetURLDraft,
-						OnFocus:     func() { p.SetEditing(true) },
-						OnBlur:      func() { p.SetEditing(false) },
-					},
-					ui.Input{
-						TestID:      "newFeedTitle",
-						Placeholder: "标题（可选，留空用源自身标题）",
-						Value:       p.RSS.TitleDraft,
-						OnChange:    p.RSS.SetTitleDraft,
-						OnFocus:     func() { p.SetEditing(true) },
-						OnBlur:      func() { p.SetEditing(false) },
-					},
-					ui.Button{
-						Text: "添加订阅", Variant: ui.ButtonSecondary, TestID: "addFeedBtn",
-						Disabled: func() bool { return strings.TrimSpace(p.RSS.URLDraft()) == "" },
-						OnPress:  p.RSS.OnAdd,
-					},
-					ui.Button{
-						Text: "导入 OPML…", Variant: ui.ButtonSecondary, TestID: "importOPML",
-						OnPress: p.RSS.OnPickOPML,
-					},
-					ui.Button{
-						Text: "导出 OPML", Variant: ui.ButtonSecondary, TestID: "exportOPML",
-						OnPress: p.RSS.OnExportOPML,
-					},
-					ui.Input{
-						TestID:      "rssInterval",
-						Placeholder: "定时轮询间隔（分钟，0=关闭）",
-						Value:       p.RSS.IntervalDraft,
-						OnChange:    p.RSS.SetIntervalDraft,
-						OnFocus:     func() { p.SetEditing(true) },
-						OnBlur:      func() { p.SetEditing(false) },
-					},
-					ui.Button{
-						Text: "保存轮询间隔", Variant: ui.ButtonSecondary, TestID: "saveRSSInterval",
-						OnPress: p.RSS.OnSaveInterval,
+					Children: []core.Node{
+						core.Show{When: func() bool { return pane() == PaneRaindrop }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceRaindrop, 38), "Raindrop", raindropDesc, PaneRaindrop, raindropBody(cx, pg))
+						}},
+						core.Show{When: func() bool { return pane() == PaneTelegram }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceTelegram, 38), "Telegram", telegramDesc, PaneTelegram, telegramBody(cx, pg))
+						}},
+						core.Show{When: func() bool { return pane() == PaneRSS }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceRSS, 38), "RSS 订阅", rssDesc, PaneRSS, rssBody(cx, pg))
+						}},
+						core.Show{When: func() bool { return pane() == PaneUpdate }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, iconTile(cx, lucide.RefreshCw, 38), "更新", updateDesc, PaneUpdate, updateBody(cx, pg))
+						}},
 					},
 				},
 			},
 		},
-		Footer: []core.Node{
-			ui.Button{
-				Text: "关闭", Variant: ui.ButtonSecondary, TestID: "closeSettings",
-				OnPress: p.OnClose,
+	)
+}
+
+func desktopPane(cx *core.Scope, pg page, tile core.Node, title, desc, pane string, body core.Node) core.Node {
+	return col(core.Style{Gap: 18},
+		paneHead(cx, tile, title, desc),
+		paneMessage(cx, pg, pane),
+		body,
+	)
+}
+
+func paneHead(cx *core.Scope, tile core.Node, title, desc string) core.Node {
+	colors := ui.ColorsOf(cx)
+	descText := kit.Txt(cx, desc, 12.5, core.FontWeightNormal, colors.Muted)
+	descText.Style.LineHeight = 18
+	descText.Style.MaxWidth = core.Pt(430)
+	return row(core.Style{AlignItems: core.AlignCenter, Gap: 13, Padding: core.Edges{Right: 36}},
+		tile,
+		col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 3},
+			kit.Txt(cx, title, 20, core.FontWeightBold, colors.Text),
+			descText,
+		),
+	)
+}
+
+func rail(cx *core.Scope, pg page, refs map[string]*core.Ref) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Width: core.Pt(208), FlexShrink: core.NoShrink, Background: ui.ColorsOf(cx).Surface(),
+				Padding: core.Symmetric(18, 10), Gap: 3,
+			}
+		},
+		Children: []core.Node{
+			col(core.Style{Padding: core.Edges{Left: 10, Right: 10, Bottom: 14}, Gap: 1},
+				pg.text("设置", 17, core.FontWeightBold, colors.Text),
+				pg.text("Collect", 11.5, core.FontWeightNormal, colors.Muted),
+			),
+			core.View{
+				Role: core.RoleTabList, Label: "设置分类", Style: core.Style{Gap: 3},
+				Children: []core.Node{
+					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceRaindrop, 28), PaneRaindrop, "Raindrop", func() string { return tokenRailStatus(pg) }),
+					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceTelegram, 28), PaneTelegram, "Telegram", func() string { return telegramRailStatus(pg) }),
+					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceRSS, 28), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
+					railItem(cx, pg, refs, iconTile(cx, lucide.RefreshCw, 28), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
+				},
 			},
-			ui.Button{
-				Text: "保存 token", Variant: ui.ButtonPrimary, TestID: "saveToken",
-				Disabled: func() bool { return strings.TrimSpace(p.Token.Draft()) == "" },
-				OnPress:  p.Token.OnSave,
+			spacer(),
+			hairline(cx),
+			row(core.Style{AlignItems: core.AlignStart, Gap: 9, Padding: core.Edges{Top: 12, Right: 10, Bottom: 4, Left: 10}},
+				core.Icon{
+					SVG: lucide.ShieldCheck(),
+					StyleFunc: func() core.Style {
+						return core.Style{Width: core.Pt(15), Height: core.Pt(15), Margin: core.Edges{Top: 1}, Color: ui.ColorsOf(cx).Muted()}
+					},
+				},
+				col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 1},
+					pg.text("凭据存系统钥匙串", 11.5, core.FontWeightSemibold, colors.Text),
+					pg.text("无后端 · 本地优先", 11.5, core.FontWeightNormal, colors.Muted),
+				),
+			),
+		},
+	}
+}
+
+func railItem(cx *core.Scope, pg page, refs map[string]*core.Ref, tile core.Node, key, title string, sub func() string) core.Node {
+	active := func() bool {
+		if pg.compact {
+			return pg.p.Pane() == key
+		}
+		v := pg.p.Pane()
+		if v == "" {
+			v = PaneRaindrop
+		}
+		return v == key
+	}
+	subText := pg.textf(sub, 11.5, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
+	subText.MaxLines = 1
+	order := []string{PaneRaindrop, PaneTelegram, PaneRSS, PaneUpdate}
+	return core.View{
+		TestID:    "settingsTab-" + key,
+		Ref:       refs[key],
+		Role:      core.RoleTab,
+		Label:     title,
+		Selected:  active,
+		Focusable: active,
+		OnPress:   func(core.PressEvent) { pg.p.SetPane(key) },
+		OnKeyDown: func(e core.KeyEvent) bool {
+			idx := 0
+			for i, k := range order {
+				if k == key {
+					idx = i
+				}
+			}
+			next := -1
+			switch e.Key {
+			case "down", "right":
+				next = (idx + 1) % len(order)
+			case "up", "left":
+				next = (idx + len(order) - 1) % len(order)
+			case "home":
+				next = 0
+			case "end":
+				next = len(order) - 1
+			default:
+				return false
+			}
+			target := order[next]
+			pg.p.SetPane(target)
+			if ref := refs[target]; ref != nil {
+				cx.Post(func() { ref.Focus() })
+			}
+			return true
+		},
+		StyleFunc: func() core.Style {
+			c := ui.ColorsOf(cx)
+			st := core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
+				MinHeight: core.Pt(48), Padding: core.Symmetric(7, 8), CornerRadius: 9,
+				Hover:        &core.Style{Background: c.Hover()},
+				FocusVisible: ui.FocusRing(cx, -2),
+			}
+			if active() {
+				st.Background = cx.Palette().Selection
+			}
+			return st
+		},
+		Children: []core.Node{
+			tile,
+			col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 1},
+				pg.text(title, 13.5, core.FontWeightSemibold, ui.ColorsOf(cx).Text),
+				subText,
+			),
+		},
+	}
+}
+
+func mobileShell(cx *core.Scope, p Props) core.Node {
+	pg := page{cx: cx, p: p, compact: true}
+	return core.View{
+		StyleFunc: func() core.Style {
+			c := ui.ColorsOf(cx)
+			return core.Style{
+				Background: c.Background(), FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0),
+				PaddingEnv: core.EnvAll(core.EnvSafeArea),
+			}
+		},
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				switch p.Pane() {
+				case PaneRaindrop, PaneTelegram, PaneRSS, PaneUpdate:
+					return mobileDetail(cx, pg, p.Pane())
+				default:
+					return mobileOverview(cx, pg)
+				}
+			}),
+		},
+	}
+}
+
+func mobileCloseButton(pg page) core.Node {
+	return pg.iconButton(ui.IconButton{Icon: lucide.X, Label: "关闭设置", TestID: "closeSettings", OnPress: pg.p.OnClose})
+}
+
+func mobileOverview(cx *core.Scope, pg page) core.Node {
+	colors := ui.ColorsOf(cx)
+	return col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
+		row(core.Style{AlignItems: core.AlignCenter, Gap: 8, Padding: core.Edges{Top: 14, Right: 16, Bottom: 8, Left: 16}},
+			pg.text("设置", 22, core.FontWeightBold, colors.Text),
+			spacer(),
+			mobileCloseButton(pg),
+		),
+		ui.ScrollView{
+			TestID: "settingsScroll",
+			Style:  core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(16)},
+			ContentStyle: core.Style{
+				Padding: core.Edges{Top: 2, Right: 16, Bottom: 22, Left: 16}, Gap: 10,
+			},
+			Children: []core.Node{
+				pg.card(core.Symmetric(4, 6), 0,
+					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceRaindrop, 36), PaneRaindrop, "Raindrop", func() string { return tokenRailStatus(pg) }),
+					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceTelegram, 36), PaneTelegram, "Telegram", func() string { return telegramRailStatus(pg) }),
+					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceRSS, 36), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
+					mobileNavRow(cx, pg, iconTile(cx, lucide.RefreshCw, 36), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
+				),
+				row(core.Style{AlignItems: core.AlignStart, Gap: 8, Padding: core.Edges{Top: 4, Right: 6, Left: 6}},
+					core.Icon{
+						SVG: lucide.ShieldCheck(),
+						StyleFunc: func() core.Style {
+							return core.Style{Width: core.Pt(15), Height: core.Pt(15), Margin: core.Edges{Top: 1}, FlexShrink: core.NoShrink, Color: ui.ColorsOf(cx).Muted()}
+						},
+					},
+					col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+						helperLine(cx, "凭据只存系统钥匙串，不写入 settings.json；环境变量仅作开发覆盖。", true),
+					),
+				),
+			},
+		},
+	)
+}
+
+func mobileNavRow(cx *core.Scope, pg page, tile core.Node, key, title string, sub func() string) core.Node {
+	subText := pg.textf(sub, 12.5, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
+	subText.MaxLines = 1
+	return core.View{
+		TestID:  "settingsTab-" + key,
+		Role:    core.RoleButton,
+		Label:   "打开 " + title + " 设置",
+		OnPress: func(core.PressEvent) { pg.p.SetPane(key) },
+		StyleFunc: func() core.Style {
+			c := ui.ColorsOf(cx)
+			return core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
+				MinHeight: core.Pt(60), Padding: core.Symmetric(10, 8), CornerRadius: 12,
+				Hover:        &core.Style{Background: c.Hover()},
+				FocusVisible: ui.FocusRing(cx, -2),
+			}
+		},
+		Children: []core.Node{
+			tile,
+			col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 1},
+				pg.text(title, 15, core.FontWeightSemibold, ui.ColorsOf(cx).Text),
+				subText,
+			),
+			core.Icon{
+				SVG: lucide.ChevronRight(),
+				StyleFunc: func() core.Style {
+					return core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: ui.ColorsOf(cx).Muted()}
+				},
 			},
 		},
 	}
+}
+
+func mobileDetail(cx *core.Scope, pg page, pane string) core.Node {
+	title, body := "", core.Node(nil)
+	switch pane {
+	case PaneRaindrop:
+		title, body = "Raindrop", raindropBody(cx, pg)
+	case PaneTelegram:
+		title, body = "Telegram", telegramBody(cx, pg)
+	case PaneRSS:
+		title, body = "RSS 订阅", rssBody(cx, pg)
+	case PaneUpdate:
+		title, body = "更新", updateBody(cx, pg)
+	}
+	return col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
+		row(core.Style{AlignItems: core.AlignCenter, Gap: 4, Padding: core.Edges{Top: 8, Right: 12, Bottom: 8, Left: 4}},
+			pg.iconButton(ui.IconButton{Icon: lucide.ArrowLeft, Label: "返回设置", TestID: "settingsBack", OnPress: func() { pg.p.SetPane("") }}),
+			pg.text(title, 20, core.FontWeightBold, ui.ColorsOf(cx).Text),
+			spacer(),
+			mobileCloseButton(pg),
+		),
+		ui.ScrollView{
+			TestID: "settingsScroll",
+			Style:  core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(16)},
+			ContentStyle: core.Style{
+				Padding: core.Edges{Top: 2, Right: 16, Bottom: 22, Left: 16}, Gap: 16,
+			},
+			Children: []core.Node{
+				paneMessage(cx, pg, pane),
+				body,
+			},
+		},
+	)
+}
+
+func inlineControl(cx *core.Scope, compact bool, input ui.Input, button ui.Button) core.Node {
+	if compact {
+		return col(core.Style{Gap: 8}, input, button)
+	}
+	return row(core.Style{AlignItems: core.AlignCenter, Gap: 8},
+		core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)}, Children: []core.Node{input}},
+		button,
+	)
 }

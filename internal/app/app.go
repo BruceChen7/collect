@@ -32,25 +32,32 @@ type app struct {
 
 	cfg settings
 
-	items        *core.Signal[[]model.Item]
-	filter       *core.Signal[string] // "" = all sources
-	chip         *core.Signal[string] // unread | star | all | archived
-	query        *core.Signal[string]
-	sel          *core.Signal[string] // selected item Key
-	detailOpen   *core.Signal[bool]   // compact layout: showing detail page
-	editing      *core.Signal[bool]   // search field focused (guards j/k/s)
-	status       *core.Signal[string]
-	settingsOpen *core.Signal[bool]
-	settingsMsg  *core.Signal[string]
-	tokenDraft   *core.Signal[string]
-	tokenState   *core.Signal[string]
-	secretSaved  *core.Signal[bool]
-	telegramPath *core.Signal[string]
-	tokenSeq     int
+	items           *core.Signal[[]model.Item]
+	filter          *core.Signal[string] // "" = all sources
+	chip            *core.Signal[string] // unread | star | all | archived
+	query           *core.Signal[string]
+	sel             *core.Signal[string] // selected item Key
+	detailOpen      *core.Signal[bool]   // compact layout: showing detail page
+	editing         *core.Signal[bool]   // search field focused (guards j/k/s)
+	status          *core.Signal[string]
+	settingsOpen    *core.Signal[bool]
+	settingsPane    *core.Signal[string]
+	settingsMsg     *core.Signal[string]
+	settingsMsgPane *core.Signal[string]
+	rssFeedMsg      *core.Signal[string]
+	rssIntervalMsg  *core.Signal[string]
+	updateAuto      *core.Signal[bool]
+	updateAutoReady bool
+	tokenDraft      *core.Signal[string]
+	tokenState      *core.Signal[string]
+	secretSaved     *core.Signal[bool]
+	telegramPath    *core.Signal[string]
+	tokenSeq        int
 
 	tgSessionSaved   *core.Signal[bool]
 	tgAuthorized     *core.Signal[bool]
 	tgCredsSaved     *core.Signal[bool]
+	tgEditingCreds   *core.Signal[bool]
 	tgStateSeq       int
 	tgOpCancel       context.CancelFunc
 	tgOpKind         string
@@ -151,7 +158,12 @@ func Root(cx *core.Scope) core.Node {
 	a.rssURLDraft = core.NewSignal(cx, "")
 	a.rssTitleDraft = core.NewSignal(cx, "")
 	a.settingsOpen = core.NewSignal(cx, false)
+	a.settingsPane = core.NewSignal(cx, "")
 	a.settingsMsg = core.NewSignal(cx, "")
+	a.settingsMsgPane = core.NewSignal(cx, "")
+	a.rssFeedMsg = core.NewSignal(cx, "")
+	a.rssIntervalMsg = core.NewSignal(cx, "")
+	a.updateAuto = core.NewSignal(cx, true)
 	a.tokenDraft = core.NewSignal(cx, "")
 	a.tokenState = core.NewSignal(cx, tokenStateNone)
 	a.secretSaved = core.NewSignal(cx, false)
@@ -167,6 +179,7 @@ func Root(cx *core.Scope) core.Node {
 	}
 	a.tgAuthorized = core.NewSignal(cx, false)
 	a.tgCredsSaved = core.NewSignal(cx, false)
+	a.tgEditingCreds = core.NewSignal(cx, false)
 	a.tgStep = core.NewSignal(cx, tgStepIdle)
 	a.tgPhoneDraft = core.NewSignal(cx, "")
 	a.tgCodeDraft = core.NewSignal(cx, "")
