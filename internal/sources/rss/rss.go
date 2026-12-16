@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -132,25 +131,31 @@ func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 		if id == "" {
 			continue
 		}
-		body := stripHTML(ri.Encoded)
+		base := link
+		if base == "" {
+			base = feedURL
+		}
+		contentHTML, body := sanitizeFeedHTML(ri.Encoded, base)
 		fullText := body != ""
 		if !fullText {
-			body = stripHTML(ri.Description)
+			contentHTML, body = sanitizeFeedHTML(ri.Description, base)
 		}
 		items = append(items, model.Item{
-			Source:     model.SourceRSS,
-			ExternalID: id,
-			Kind:       model.KindArticle,
-			Title:      firstNonEmpty(ri.Title, link),
-			Body:       body,
-			FullText:   fullText,
-			URL:        link,
-			Author:     ri.Author,
-			Tags:       ri.Categories,
-			Container:  title,
-			Unread:     true,
-			SavedAt:    parseFeedTime(ri.PubDate),
-			SyncedAt:   now,
+			Source:      model.SourceRSS,
+			ExternalID:  id,
+			Kind:        model.KindArticle,
+			Title:       firstNonEmpty(ri.Title, link),
+			Body:        body,
+			ContentHTML: contentHTML,
+			FullText:    fullText,
+			HTMLChecked: fullText,
+			URL:         link,
+			Author:      ri.Author,
+			Tags:        ri.Categories,
+			Container:   title,
+			Unread:      true,
+			SavedAt:     parseFeedTime(ri.PubDate),
+			SyncedAt:    now,
 		})
 	}
 	return items, true
@@ -207,25 +212,31 @@ func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 			tags = append(tags, c.Term)
 		}
 		when := firstNonEmpty(e.Published, e.Updated)
-		body := stripHTML(e.Content)
+		base := link
+		if base == "" {
+			base = feedURL
+		}
+		contentHTML, body := sanitizeFeedHTML(e.Content, base)
 		fullText := body != ""
 		if !fullText {
-			body = stripHTML(e.Summary)
+			contentHTML, body = sanitizeFeedHTML(e.Summary, base)
 		}
 		items = append(items, model.Item{
-			Source:     model.SourceRSS,
-			ExternalID: id,
-			Kind:       model.KindArticle,
-			Title:      firstNonEmpty(e.Title, link),
-			Body:       body,
-			FullText:   fullText,
-			URL:        link,
-			Author:     e.Author.Name,
-			Tags:       tags,
-			Container:  title,
-			Unread:     true,
-			SavedAt:    parseFeedTime(when),
-			SyncedAt:   now,
+			Source:      model.SourceRSS,
+			ExternalID:  id,
+			Kind:        model.KindArticle,
+			Title:       firstNonEmpty(e.Title, link),
+			Body:        body,
+			ContentHTML: contentHTML,
+			FullText:    fullText,
+			HTMLChecked: fullText,
+			URL:         link,
+			Author:      e.Author.Name,
+			Tags:        tags,
+			Container:   title,
+			Unread:      true,
+			SavedAt:     parseFeedTime(when),
+			SyncedAt:    now,
 		})
 	}
 	return items, true
@@ -267,29 +278,38 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 		if len(ji.Authors) > 0 {
 			author = ji.Authors[0].Name
 		}
-		body := ji.ContentText
-		fullText := strings.TrimSpace(body) != ""
-		if !fullText {
-			body = stripHTML(ji.ContentHTML)
+		base := link
+		if base == "" {
+			base = feedURL
+		}
+		var contentHTML, body string
+		fullText := strings.TrimSpace(ji.ContentText) != ""
+		if fullText {
+			body = strings.TrimSpace(ji.ContentText)
+			contentHTML = TextToHTML(ji.ContentText)
+		} else {
+			contentHTML, body = sanitizeFeedHTML(ji.ContentHTML, base)
 			fullText = body != ""
 		}
 		if !fullText {
-			body = stripHTML(ji.Summary)
+			contentHTML, body = sanitizeFeedHTML(ji.Summary, base)
 		}
 		items = append(items, model.Item{
-			Source:     model.SourceRSS,
-			ExternalID: id,
-			Kind:       model.KindArticle,
-			Title:      firstNonEmpty(ji.Title, link),
-			Body:       body,
-			FullText:   fullText,
-			URL:        link,
-			Author:     author,
-			Tags:       ji.Tags,
-			Container:  title,
-			Unread:     true,
-			SavedAt:    parseFeedTime(ji.DatePublished),
-			SyncedAt:   now,
+			Source:      model.SourceRSS,
+			ExternalID:  id,
+			Kind:        model.KindArticle,
+			Title:       firstNonEmpty(ji.Title, link),
+			Body:        body,
+			ContentHTML: contentHTML,
+			FullText:    fullText,
+			HTMLChecked: fullText,
+			URL:         link,
+			Author:      author,
+			Tags:        ji.Tags,
+			Container:   title,
+			Unread:      true,
+			SavedAt:     parseFeedTime(ji.DatePublished),
+			SyncedAt:    now,
 		})
 	}
 	return items, nil
@@ -362,18 +382,12 @@ func ParseOPML(data []byte) ([]Feed, error) {
 	return feeds, nil
 }
 
-var htmlTag = regexp.MustCompile(`<[^>]*>`)
-
-// stripHTML removes markup for plain-text bodies generated from feed HTML.
-func stripHTML(s string) string {
-	s = htmlTag.ReplaceAllString(s, " ")
-	s = strings.ReplaceAll(s, "&nbsp;", " ")
-	s = strings.ReplaceAll(s, "&amp;", "&")
-	s = strings.ReplaceAll(s, "&lt;", "<")
-	s = strings.ReplaceAll(s, "&gt;", ">")
-	s = strings.ReplaceAll(s, "&quot;", "\"")
-	s = strings.ReplaceAll(s, "&#39;", "'")
-	return strings.Join(strings.Fields(s), " ")
+func sanitizeFeedHTML(raw, base string) (string, string) {
+	if strings.TrimSpace(raw) == "" {
+		return "", ""
+	}
+	htmlOut := SanitizeHTML(raw, base)
+	return htmlOut, HTMLToText(htmlOut)
 }
 
 func parseFeedTime(s string) time.Time {

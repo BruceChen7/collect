@@ -25,12 +25,22 @@ type ArticleExtractor struct {
 	AllowPrivateHosts bool
 }
 
+type ExtractedArticle struct {
+	Text string
+	HTML string
+}
+
 func (e *ArticleExtractor) Extract(ctx context.Context, rawURL string) (string, error) {
+	article, err := e.ExtractArticle(ctx, rawURL)
+	return article.Text, err
+}
+
+func (e *ArticleExtractor) ExtractArticle(ctx context.Context, rawURL string) (ExtractedArticle, error) {
 	client := e.HTTP
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return extractArticleText(ctx, clientForArticle(client, e.AllowPrivateHosts), rawURL)
+	return extractArticleContent(ctx, clientForArticle(client, e.AllowPrivateHosts), rawURL)
 }
 
 var articleURLField = regexp.MustCompile(`(?i)Article URL:\s*(https?://[^\s]+)`)
@@ -46,27 +56,40 @@ func FullTextURL(it model.Item) string {
 }
 
 func NeedsFullText(it model.Item) bool {
-	if it.Source != model.SourceRSS || it.Kind != model.KindArticle || it.FullText || it.FullTextChecked {
+	if it.Source != model.SourceRSS || it.Kind != model.KindArticle || it.HTMLChecked || it.ExtractedHTML != "" {
 		return false
 	}
 	return FullTextURL(it) != ""
 }
 
-func ApplyFullText(it model.Item, text string) (model.Item, bool) {
-	text = strings.TrimSpace(text)
+func ApplyExtracted(it model.Item, extracted ExtractedArticle) (model.Item, bool) {
+	text := strings.TrimSpace(extracted.Text)
+	htmlOut := strings.TrimSpace(extracted.HTML)
+	if text == "" && htmlOut != "" {
+		text = HTMLToText(htmlOut)
+	}
 	if text == "" {
 		return it, false
 	}
 	if len(text) <= len(strings.TrimSpace(it.Body)) {
-		if it.FullTextChecked {
-			return it, false
+		changed := false
+		if !it.FullTextChecked {
+			it.FullTextChecked = true
+			changed = true
 		}
-		it.FullTextChecked = true
-		return it, true
+		if !it.HTMLChecked {
+			it.HTMLChecked = true
+			changed = true
+		}
+		return it, changed
 	}
 	it.Body = text
+	if htmlOut != "" {
+		it.ExtractedHTML = htmlOut
+	}
 	it.FullText = true
 	it.FullTextChecked = true
+	it.HTMLChecked = true
 	return it, true
 }
 
@@ -222,39 +245,48 @@ func clientForArticle(base *http.Client, allowPrivate bool) *http.Client {
 	return &clone
 }
 
-func extractArticleText(ctx context.Context, client *http.Client, rawURL string) (string, error) {
+func extractArticleContent(ctx context.Context, client *http.Client, rawURL string) (ExtractedArticle, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", err
+		return ExtractedArticle{}, err
 	}
 	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("blocked article scheme %q", u.Scheme)
+		return ExtractedArticle{}, fmt.Errorf("blocked article scheme %q", u.Scheme)
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return ExtractedArticle{}, err
 	}
 	req.Header.Set("User-Agent", "collect/0.1 rss-reader (+local-first collector)")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return ExtractedArticle{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("article %s: %s", rawURL, resp.Status)
+		return ExtractedArticle{}, fmt.Errorf("article %s: %s", rawURL, resp.Status)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		mt := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
 		if mt != "text/html" && mt != "application/xhtml+xml" {
-			return "", fmt.Errorf("article %s: unexpected content type %q", rawURL, ct)
+			return ExtractedArticle{}, fmt.Errorf("article %s: unexpected content type %q", rawURL, ct)
 		}
 	}
 	art, err := readability.FromReader(io.LimitReader(resp.Body, 4<<20), u)
 	if err != nil {
-		return "", err
+		return ExtractedArticle{}, err
 	}
-	return strings.TrimSpace(articleText(art)), nil
+	text := strings.TrimSpace(articleText(art))
+	var rawHTML strings.Builder
+	if err := art.RenderHTML(&rawHTML); err != nil {
+		return ExtractedArticle{Text: text}, nil
+	}
+	htmlOut := SanitizeHTML(rawHTML.String(), rawURL)
+	if text == "" && htmlOut != "" {
+		text = HTMLToText(htmlOut)
+	}
+	return ExtractedArticle{Text: text, HTML: htmlOut}, nil
 }

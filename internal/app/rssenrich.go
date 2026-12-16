@@ -18,7 +18,7 @@ const (
 var (
 	rssArticleHTTPClient = &http.Client{Timeout: 20 * time.Second}
 	rssArticleExtractor  = &rss.ArticleExtractor{HTTP: rssArticleHTTPClient}
-	fetchRSSArticleText  = rssArticleExtractor.Extract
+	fetchRSSArticle      = rssArticleExtractor.ExtractArticle
 )
 
 func (a *app) startRSSEnrichment() {
@@ -52,21 +52,21 @@ func (a *app) startRSSEnrichment() {
 	if len(pending) == 0 {
 		return
 	}
-	extract := fetchRSSArticleText
+	extract := fetchRSSArticle
 	a.rssEnrichBusy = true
 	a.runEnrichment(
 		pending,
 		rssEnrichWorkers,
 		rssEnrichTimeout,
 		func(ctx context.Context, it model.Item) (model.Item, bool) {
-			text, err := extract(ctx, rss.FullTextURL(it))
+			extracted, err := extract(ctx, rss.FullTextURL(it))
 			if err != nil {
 				return it, false
 			}
-			return rss.ApplyFullText(it, text)
+			return rss.ApplyExtracted(it, extracted)
 		},
 		func(updated model.Item) bool {
-			return a.st.SetExtractedText(updated.Key(), updated.URL, updated.Body, updated.FullText, updated.FullTextChecked)
+			return a.st.SetExtractedText(updated.Key(), updated.URL, updated.Body, updated.ExtractedHTML, updated.FullText, updated.FullTextChecked, updated.HTMLChecked)
 		},
 		func() {
 			a.rssEnrichBusy = false

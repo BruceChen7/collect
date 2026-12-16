@@ -69,7 +69,9 @@
 
 已实现（`internal/sources/rss/article.go` + `internal/app/rssenrich.go`）：抽取库用 `codeberg.org/readeck/go-readability/v2`（原 `go-shiori/go-readability` 已归档废弃）；`rss.ArticleExtractor` 走 SSRF 防护抓链接页；RSS/Atom/JSON Feed 中仅提供摘要/元信息的条目（未带 `content:encoded` / Atom `<content>` / JSON `content_html|content_text`）在启动、同步、选中时后台并发 4 路补齐，每批 30 条并自动续批，15s/条超时；抽取正文长于现有摘要才替换并落 `full_text`，成功但更短时落 `full_text_checked` 防止重复抓取；`content:encoded` 等 feed 原生全文直接保留并随轮询刷新，摘要刷新不覆盖已抽正文；相对链接按 feed 地址解析；HN 摘要里的 `Article URL:` 作为抽取目标回退。
 
-验证：`internal/sources/rss` 覆盖段落提取、SSRF 拦截、非 HTML/失败拒绝、相对链接与 JSON summary；`internal/app` 覆盖存量条目启动补齐、新条目同步补齐、轮询保留全文、超过 30 条续批、失败跨会话重试；全量 128+ 测试通过。
+已补齐 Papr 风格富文本链路（`internal/sources/rss/sanitize.go` + `internal/ui/detail/webdoc.go`）：feed 的 `content_html` 与全文抽取的 `extracted_html` 分开存清洗后的安全 HTML（lazy 图片提升、相对 URL 重写、链接 rel、图片 no-referrer、安全 video/MathML），`Body` 保留纯文本用于搜索/列表/AI；详情页 `HasWebView` 时用 `core.WebView` 渲染清洗 HTML（自定义 CSS、外链拦截交给系统浏览器），无 WebView 或旧数据时回退纯文本。
+
+验证：`internal/sources/rss` 覆盖段落提取、HTML 清洗、SSRF 拦截、非 HTML/失败拒绝、相对链接与 JSON summary；`internal/app` 覆盖存量条目启动补齐、新条目同步补齐、轮询保留全文、超过 30 条续批、失败跨会话重试与 WebView 富文本渲染；全量 142+ 测试通过。
 
 ### P1-3 X（Twitter）收藏适配器
 
