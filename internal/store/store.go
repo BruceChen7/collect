@@ -1,0 +1,147 @@
+// Package store persists unified items as one JSON file. It is deliberately
+// boring: a single file under the app data directory, atomic rename on save,
+// and merge semantics that never lose local state (star/read/archive) when a
+// source re-sends an item.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"collect/internal/model"
+)
+
+// Store is a goroutine-safe item collection backed by one JSON file.
+// A nil path keeps everything in memory (tests, previews).
+type Store struct {
+	mu    sync.Mutex
+	path  string
+	items []model.Item
+	index map[string]int // Key -> position in items
+}
+
+// Open loads the file at path if present; a missing file starts empty.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, index: map[string]int{}}
+	if path == "" {
+		return s, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return s, nil
+	}
+	if err := json.Unmarshal(data, &s.items); err != nil {
+		return nil, err
+	}
+	for i, it := range s.items {
+		s.index[it.Key()] = i
+	}
+	return s, nil
+}
+
+// Items returns a copy sorted by SavedAt descending (newest first).
+func (s *Store) Items() []model.Item {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]model.Item, len(s.items))
+	copy(out, s.items)
+	sortBySavedDesc(out)
+	return out
+}
+
+// Upsert merges incoming items by Key. Local state (Starred, Unread,
+// ArchivedAt) always wins over the incoming copy; content fields refresh.
+// It returns how many items were newly added.
+func (s *Store) Upsert(incoming []model.Item) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	added := 0
+	for _, it := range incoming {
+		if pos, ok := s.index[it.Key()]; ok {
+			old := s.items[pos]
+			it.Starred, it.Unread, it.ArchivedAt = old.Starred, old.Unread, old.ArchivedAt
+			s.items[pos] = it
+			continue
+		}
+		s.index[it.Key()] = len(s.items)
+		s.items = append(s.items, it)
+		added++
+	}
+	_ = s.saveLocked()
+	return added
+}
+
+// ToggleStar flips the starred flag and persists. Reports the new state.
+func (s *Store) ToggleStar(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pos, ok := s.index[key]
+	if !ok {
+		return false
+	}
+	s.items[pos].Starred = !s.items[pos].Starred
+	_ = s.saveLocked()
+	return s.items[pos].Starred
+}
+
+// SetArchived archives or unarchives an item. Reports the new state.
+func (s *Store) SetArchived(key string, archived bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pos, ok := s.index[key]
+	if !ok {
+		return false
+	}
+	if archived {
+		now := time.Now()
+		s.items[pos].ArchivedAt = &now
+	} else {
+		s.items[pos].ArchivedAt = nil
+	}
+	_ = s.saveLocked()
+	return archived
+}
+
+// MarkRead clears the unread flag; opening an item counts as reading it.
+func (s *Store) MarkRead(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if pos, ok := s.index[key]; ok && s.items[pos].Unread {
+		s.items[pos].Unread = false
+		_ = s.saveLocked()
+	}
+}
+
+func (s *Store) saveLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(s.items, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func sortBySavedDesc(items []model.Item) {
+	sort.SliceStable(items, func(i, j int) bool { return items[i].SavedAt.After(items[j].SavedAt) })
+}
