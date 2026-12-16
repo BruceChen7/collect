@@ -4,18 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/go-shiori/go-readability"
 
 	"collect/internal/model"
 )
@@ -32,9 +27,7 @@ type Feed struct {
 // RSS polls feeds directly: no feed-reader backend. It speaks RSS 2.0, Atom
 // and JSON Feed, sends conditional GETs, and treats 304 as "nothing new".
 type RSS struct {
-	HTTP              *http.Client
-	ExtractFullText   bool
-	AllowPrivateHosts bool
+	HTTP *http.Client
 }
 
 func (a *RSS) Source() model.Source { return model.SourceRSS }
@@ -82,9 +75,6 @@ func (a *RSS) Fetch(ctx context.Context, f *Feed) ([]model.Item, error) {
 	items, err := ParseFeed(data, f.Title, f.URL)
 	if err != nil {
 		return nil, err
-	}
-	if a.ExtractFullText {
-		a.extractFullTexts(ctx, client, items)
 	}
 	return items, nil
 }
@@ -134,21 +124,27 @@ func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 	now := time.Now()
 	items := make([]model.Item, 0, len(doc.Channel.Items))
 	for _, ri := range doc.Channel.Items {
+		link := resolveFeedLink(feedURL, ri.Link)
 		id := ri.GUID
 		if id == "" {
-			id = ri.Link
+			id = link
 		}
 		if id == "" {
 			continue
 		}
-		body := stripHTML(firstNonEmpty(ri.Encoded, ri.Description))
+		body := stripHTML(ri.Encoded)
+		fullText := body != ""
+		if !fullText {
+			body = stripHTML(ri.Description)
+		}
 		items = append(items, model.Item{
 			Source:     model.SourceRSS,
 			ExternalID: id,
 			Kind:       model.KindArticle,
-			Title:      firstNonEmpty(ri.Title, ri.Link),
+			Title:      firstNonEmpty(ri.Title, link),
 			Body:       body,
-			URL:        ri.Link,
+			FullText:   fullText,
+			URL:        link,
 			Author:     ri.Author,
 			Tags:       ri.Categories,
 			Container:  title,
@@ -198,7 +194,7 @@ func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 		link := ""
 		for _, l := range e.Links {
 			if l.Rel == "" || l.Rel == "alternate" {
-				link = l.Href
+				link = resolveFeedLink(feedURL, l.Href)
 				break
 			}
 		}
@@ -211,12 +207,18 @@ func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 			tags = append(tags, c.Term)
 		}
 		when := firstNonEmpty(e.Published, e.Updated)
+		body := stripHTML(e.Content)
+		fullText := body != ""
+		if !fullText {
+			body = stripHTML(e.Summary)
+		}
 		items = append(items, model.Item{
 			Source:     model.SourceRSS,
 			ExternalID: id,
 			Kind:       model.KindArticle,
 			Title:      firstNonEmpty(e.Title, link),
-			Body:       stripHTML(firstNonEmpty(e.Content, e.Summary)),
+			Body:       body,
+			FullText:   fullText,
 			URL:        link,
 			Author:     e.Author.Name,
 			Tags:       tags,
@@ -238,6 +240,7 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 			Title         string   `json:"title"`
 			ContentText   string   `json:"content_text"`
 			ContentHTML   string   `json:"content_html"`
+			Summary       string   `json:"summary"`
 			DatePublished string   `json:"date_published"`
 			Tags          []string `json:"tags"`
 			Authors       []struct {
@@ -255,7 +258,8 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 	now := time.Now()
 	items := make([]model.Item, 0, len(doc.Items))
 	for _, ji := range doc.Items {
-		id := firstNonEmpty(ji.ID, ji.URL)
+		link := resolveFeedLink(feedURL, ji.URL)
+		id := firstNonEmpty(ji.ID, link)
 		if id == "" {
 			continue
 		}
@@ -264,16 +268,22 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 			author = ji.Authors[0].Name
 		}
 		body := ji.ContentText
-		if body == "" {
+		fullText := strings.TrimSpace(body) != ""
+		if !fullText {
 			body = stripHTML(ji.ContentHTML)
+			fullText = body != ""
+		}
+		if !fullText {
+			body = stripHTML(ji.Summary)
 		}
 		items = append(items, model.Item{
 			Source:     model.SourceRSS,
 			ExternalID: id,
 			Kind:       model.KindArticle,
-			Title:      firstNonEmpty(ji.Title, ji.URL),
+			Title:      firstNonEmpty(ji.Title, link),
 			Body:       body,
-			URL:        ji.URL,
+			FullText:   fullText,
+			URL:        link,
 			Author:     author,
 			Tags:       ji.Tags,
 			Container:  title,
@@ -382,6 +392,22 @@ func parseFeedTime(s string) time.Time {
 	return time.Time{}
 }
 
+func resolveFeedLink(feedURL, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || feedURL == "" {
+		return raw
+	}
+	base, err := url.Parse(feedURL)
+	if err != nil {
+		return raw
+	}
+	ref, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return base.ResolveReference(ref).String()
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
@@ -389,124 +415,4 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func (a *RSS) extractFullTexts(ctx context.Context, client *http.Client, items []model.Item) {
-	done := 0
-	for i := range items {
-		if done >= 10 {
-			break
-		}
-		if len(items[i].Body) >= 600 || !strings.HasPrefix(items[i].URL, "http") {
-			continue
-		}
-		done++
-		actx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		text, err := extractArticleText(actx, clientForArticle(client, a.AllowPrivateHosts), items[i].URL)
-		cancel()
-		if err == nil && len(text) > len(items[i].Body) {
-			items[i].Body = text
-		}
-	}
-}
-
-func isBlockedIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
-}
-
-func restrictedDialContext(dialer *net.Dialer) func(ctx context.Context, network, address string) (net.Conn, error) {
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		if ip, perr := netip.ParseAddr(host); perr == nil {
-			if isBlockedIP(ip) {
-				return nil, fmt.Errorf("blocked non-public address %s", host)
-			}
-			return dialer.DialContext(ctx, network, address)
-		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, network, host)
-		if err != nil {
-			return nil, err
-		}
-		for _, ip := range ips {
-			if isBlockedIP(ip) {
-				continue
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		}
-		return nil, fmt.Errorf("blocked non-public address for %s", host)
-	}
-}
-
-func clientForArticle(base *http.Client, allowPrivate bool) *http.Client {
-	if base == nil {
-		base = http.DefaultClient
-	}
-	clone := *base
-	if !allowPrivate {
-		var tr *http.Transport
-		if ht, ok := base.Transport.(*http.Transport); ok && ht != nil {
-			tr = ht.Clone()
-		} else if base.Transport == nil {
-			tr = http.DefaultTransport.(*http.Transport).Clone()
-		}
-		if tr != nil {
-			tr.DialContext = restrictedDialContext(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
-			clone.Transport = tr
-		}
-	}
-	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("stopped after 5 redirects")
-		}
-		if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return fmt.Errorf("blocked redirect scheme %q", req.URL.Scheme)
-		}
-		return nil
-	}
-	return &clone
-}
-
-func extractArticleText(ctx context.Context, client *http.Client, rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", err
-	}
-	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("blocked article scheme %q", u.Scheme)
-	}
-	if client == nil {
-		client = http.DefaultClient
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "collect/0.1 rss-reader (+local-first collector)")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("article %s: %s", rawURL, resp.Status)
-	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		mt := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
-		if mt != "text/html" && mt != "application/xhtml+xml" {
-			return "", fmt.Errorf("article %s: unexpected content type %q", rawURL, ct)
-		}
-	}
-	art, err := readability.FromReader(io.LimitReader(resp.Body, 4<<20), u)
-	if err != nil {
-		return "", err
-	}
-	text := strings.TrimSpace(art.TextContent)
-	if text == "" {
-		text = stripHTML(art.Content)
-	}
-	return text, nil
 }

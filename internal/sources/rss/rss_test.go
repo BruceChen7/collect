@@ -8,11 +8,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"collect/internal/model"
 )
 
 const rssSample = `<?xml version="1.0" encoding="UTF-8"?>
@@ -43,8 +40,11 @@ func TestParseFeedRSSAndAtom(t *testing.T) {
 	if items[0].Body != "Hello world" {
 		t.Fatalf("body = %q, want stripped Hello world", items[0].Body)
 	}
-	if items[1].Body != "Full body here" {
-		t.Fatalf("encoded body = %q", items[1].Body)
+	if items[1].Body != "Full body here" || !items[1].FullText {
+		t.Fatalf("encoded body = %q full_text=%v", items[1].Body, items[1].FullText)
+	}
+	if items[0].FullText {
+		t.Fatal("description-only item marked full text")
 	}
 	if items[0].SavedAt.Year() != 2026 || items[0].SavedAt.Month() != time.December {
 		t.Fatalf("pubDate not parsed: %v", items[0].SavedAt)
@@ -56,6 +56,9 @@ func TestParseFeedRSSAndAtom(t *testing.T) {
 	}
 	if len(atom) != 1 || atom[0].URL != "https://example.com/atom" || atom[0].Author != "Ada" {
 		t.Fatalf("atom items wrong: %+v", atom)
+	}
+	if atom[0].FullText {
+		t.Fatal("summary-only atom entry marked full text")
 	}
 }
 
@@ -127,54 +130,6 @@ func TestBuildOPMLRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRSSFetchExtractsFullText(t *testing.T) {
-	var article2Hits atomic.Int32
-	para := "This is a long article paragraph with enough substantial body text for readability extraction to keep. "
-	var sb strings.Builder
-	for i := 0; i < 8; i++ {
-		sb.WriteString("<p>" + para + "</p>")
-	}
-	articleHTML := "<html><head><title>Story One</title></head><body><article><h1>Story One</h1>" + sb.String() + "</article></body></html>"
-	longBody := strings.Repeat("long encoded body text. ", 40)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/rss+xml")
-		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>`+
-			`<item><title>Short One</title><link>http://`+r.Host+`/article-1</link><guid>one</guid><description>short summary</description></item>`+
-			`<item><title>Long Two</title><link>http://`+r.Host+`/article-2</link><guid>two</guid><description>ignored</description><content:encoded><![CDATA[`+longBody+`]]></content:encoded></item>`+
-			`</channel></rss>`)
-	})
-	mux.HandleFunc("/article-1", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, articleHTML)
-	})
-	mux.HandleFunc("/article-2", func(w http.ResponseWriter, r *http.Request) {
-		article2Hits.Add(1)
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, articleHTML)
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	adapter := &RSS{ExtractFullText: true, AllowPrivateHosts: true}
-	items, err := adapter.Fetch(context.Background(), &Feed{URL: srv.URL + "/feed.xml", Title: "F"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("items = %d", len(items))
-	}
-	if !strings.Contains(items[0].Body, "long article paragraph") {
-		t.Fatalf("item0 body not extracted: %q", items[0].Body)
-	}
-	if !strings.HasPrefix(items[1].Body, "long encoded body text.") || len(items[1].Body) < 600 {
-		t.Fatalf("item1 body changed: %q", items[1].Body)
-	}
-	if article2Hits.Load() != 0 {
-		t.Fatal("article-2 fetched despite long body")
-	}
-}
-
 func TestBlockedIPTable(t *testing.T) {
 	cases := []struct {
 		ip      string
@@ -202,121 +157,71 @@ func TestBlockedIPTable(t *testing.T) {
 	}
 }
 
-func longArticleHTML() string {
-	para := "This is a long article paragraph with enough substantial body text for readability extraction to keep. "
-	var sb strings.Builder
-	for i := 0; i < 8; i++ {
-		sb.WriteString("<p>" + para + "</p>")
-	}
-	return "<html><head><title>Story</title></head><body><article><h1>Story</h1>" + sb.String() + "</article></body></html>"
-}
-
-func fullTextServer(t *testing.T, n int, summary string, article http.HandlerFunc) (*httptest.Server, *atomic.Int32) {
-	t.Helper()
-	var hits atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/rss+xml")
-		var sb strings.Builder
-		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>F</title>`)
-		for i := 0; i < n; i++ {
-			fmt.Fprintf(&sb, `<item><title>Item %d</title><link>http://%s/article-%d</link><guid>g%d</guid><description>%s</description></item>`, i, r.Host, i, i, summary)
-		}
-		sb.WriteString(`</channel></rss>`)
-		fmt.Fprint(w, sb.String())
-	})
-	mux.HandleFunc("/article-", func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		article(w, r)
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		article(w, r)
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv, &hits
-}
-
-func fetchFullText(t *testing.T, srv *httptest.Server, extract bool) []model.Item {
-	t.Helper()
-	adapter := &RSS{ExtractFullText: extract, AllowPrivateHosts: true}
-	items, err := adapter.Fetch(context.Background(), &Feed{URL: srv.URL + "/feed.xml", Title: "F"})
+func TestParseFeedResolvesLinksAndJSONSummary(t *testing.T) {
+	rss := `<rss version="2.0"><channel><title>F</title>` +
+		`<item><title>Rel</title><link>/posts/one</link><guid>g1</guid><description>summary</description></item>` +
+		`<item><title>Long</title><link>https://example.com/posts/two</link><guid>g2</guid><description>` + strings.Repeat("long summary ", 80) + `</description></item>` +
+		`</channel></rss>`
+	items, err := ParseFeed([]byte(rss), "", "https://example.com/blog/feed.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return items
-}
+	if len(items) != 2 || items[0].URL != "https://example.com/posts/one" || items[0].FullText || !NeedsFullText(items[0]) {
+		t.Fatalf("relative rss item wrong: %+v", items)
+	}
+	if items[1].FullText || !NeedsFullText(items[1]) {
+		t.Fatalf("long description summary should need full text: %+v", items[1])
+	}
 
-func TestRSSFullTextCap10(t *testing.T) {
-	srv, hits := fullTextServer(t, 12, "short summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, longArticleHTML())
-	})
-	items := fetchFullText(t, srv, true)
-	if len(items) != 12 {
-		t.Fatalf("items = %d, want 12", len(items))
+	atom := `<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><entry><title>Rel</title><id>urn:2</id><link rel="alternate" href="posts/atom"/><summary>short</summary></entry></feed>`
+	atomItems, err := ParseFeed([]byte(atom), "", "https://example.com/blog/feed.xml")
+	if err != nil || len(atomItems) != 1 || atomItems[0].URL != "https://example.com/blog/posts/atom" || atomItems[0].FullText {
+		t.Fatalf("relative atom item = %+v err=%v", atomItems, err)
 	}
-	if got := hits.Load(); got != 10 {
-		t.Fatalf("article hits = %d, want cap 10", got)
-	}
-	if !strings.Contains(items[0].Body, "long article paragraph") {
-		t.Fatalf("first item not extracted: %q", items[0].Body)
-	}
-	if items[11].Body != "short summary" {
-		t.Fatalf("item beyond cap changed: %q", items[11].Body)
-	}
-}
 
-func TestRSSFullTextFailureFallback(t *testing.T) {
-	srv, hits := fullTextServer(t, 1, "short summary", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	items := fetchFullText(t, srv, true)
-	if hits.Load() != 1 {
-		t.Fatalf("hits = %d, want 1", hits.Load())
+	jsonFeed := `{"title":"J","items":[{"id":"1","url":"/j/1","title":"Summary Item","summary":"<p>Short JSON <b>summary</b></p>"},{"id":"2","url":"/j/2","title":"Full Item","content_html":"<p>Full JSON body</p>"}]}`
+	jsonItems, err := ParseFeed([]byte(jsonFeed), "", "https://example.com/blog/feed.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if items[0].Body != "short summary" {
-		t.Fatalf("body changed on failure: %q", items[0].Body)
+	if len(jsonItems) != 2 || jsonItems[0].URL != "https://example.com/j/1" || jsonItems[0].Body != "Short JSON summary" || jsonItems[0].FullText || !NeedsFullText(jsonItems[0]) {
+		t.Fatalf("json summary item wrong: %+v", jsonItems)
+	}
+	if jsonItems[1].URL != "https://example.com/j/2" || jsonItems[1].Body != "Full JSON body" || !jsonItems[1].FullText || NeedsFullText(jsonItems[1]) {
+		t.Fatalf("json content item wrong: %+v", jsonItems)
 	}
 }
 
-func TestRSSFullTextShorterExtractionNoReplace(t *testing.T) {
-	summary := "this is the original summary text that is reasonably long"
-	srv, _ := fullTextServer(t, 1, summary, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, "<html><head><title>T</title></head><body><article><p>tiny</p></article></body></html>")
-	})
-	items := fetchFullText(t, srv, true)
-	if items[0].Body != summary {
-		t.Fatalf("shorter extraction replaced body: %q", items[0].Body)
+func TestParseFeedEmptyContentMarkupFallsBackToSummary(t *testing.T) {
+	rssDoc := `<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>F</title>` +
+		`<item><title>R</title><link>https://example.com/r</link><guid>r1</guid>` +
+		`<description>rss fallback summary</description><content:encoded><![CDATA[<p><img src="x.png"/></p>]]></content:encoded></item></channel></rss>`
+	items, err := ParseFeed([]byte(rssDoc), "", "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("rss parse items=%+v err=%v", items, err)
 	}
-}
+	if items[0].Body != "rss fallback summary" || items[0].FullText || !NeedsFullText(items[0]) {
+		t.Fatalf("rss image-only content item = %+v", items[0])
+	}
 
-func TestRSSFullTextDisabledNoHits(t *testing.T) {
-	srv, hits := fullTextServer(t, 2, "short summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, longArticleHTML())
-	})
-	items := fetchFullText(t, srv, false)
-	if hits.Load() != 0 {
-		t.Fatalf("hits = %d, want 0 when ExtractFullText=false", hits.Load())
+	atomDoc := `<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><entry><title>Atom</title><id>urn:3</id>` +
+		`<link rel="alternate" href="https://example.com/atom"/><summary>atom fallback summary</summary>` +
+		`<content type="html">&lt;p&gt;&lt;img src="x.png"/&gt;&lt;/p&gt;</content></entry></feed>`
+	atom, err := ParseFeed([]byte(atomDoc), "", "")
+	if err != nil || len(atom) != 1 {
+		t.Fatalf("atom parse items=%+v err=%v", atom, err)
 	}
-	if items[0].Body != "short summary" {
-		t.Fatalf("body changed while disabled: %q", items[0].Body)
+	if atom[0].Body != "atom fallback summary" || atom[0].FullText || !NeedsFullText(atom[0]) {
+		t.Fatalf("atom image-only content entry = %+v", atom[0])
 	}
-}
 
-func TestRSSFullTextNonHTMLNoReplace(t *testing.T) {
-	srv, hits := fullTextServer(t, 1, "short summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, strings.Repeat("plain text paragraph that is quite long. ", 20))
-	})
-	items := fetchFullText(t, srv, true)
-	if hits.Load() != 1 {
-		t.Fatalf("hits = %d, want 1", hits.Load())
+	jsonDoc := `{"title":"J","items":[{"id":"1","url":"https://example.com/j","title":"J1",` +
+		`"summary":"json fallback summary","content_html":"<p><img src=\"x.png\"/></p>"}]}`
+	js, err := ParseFeed([]byte(jsonDoc), "", "")
+	if err != nil || len(js) != 1 {
+		t.Fatalf("json parse items=%+v err=%v", js, err)
 	}
-	if items[0].Body != "short summary" {
-		t.Fatalf("non-HTML response replaced body: %q", items[0].Body)
+	if js[0].Body != "json fallback summary" || js[0].FullText || !NeedsFullText(js[0]) {
+		t.Fatalf("json image-only content item = %+v", js[0])
 	}
 }

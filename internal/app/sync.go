@@ -115,7 +115,7 @@ func (a *app) syncRSS(auto bool) {
 	}
 	cx := a.cx
 	go func() {
-		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}, ExtractFullText: true}
+		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
 		var all []model.Item
 		var firstErr error
 		failures := 0
@@ -144,6 +144,7 @@ func (a *app) syncRSS(auto bool) {
 			}
 			added := a.st.Upsert(all)
 			a.refresh()
+			a.startRSSEnrichment()
 			msg := fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", len(all), added)
 			if failures > 0 {
 				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)

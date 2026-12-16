@@ -49,6 +49,97 @@ func TestUpsertPreservesLocalStateAndSorts(t *testing.T) {
 	}
 }
 
+func TestUpsertPreservesExtractedFullText(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	full := sample("story", t1)
+	full.Body = "Extracted article body\n\nSecond paragraph"
+	full.FullText = true
+	s.Upsert([]model.Item{full})
+
+	summary := sample("story", t1)
+	summary.Title = "Updated feed title"
+	summary.Body = "Article URL: https://example.com/story Points: 10"
+	s.Upsert([]model.Item{summary})
+
+	got := s.Items()[0]
+	if got.Body != full.Body || !got.FullText {
+		t.Fatalf("summary refresh replaced extracted full text: body=%q full_text=%v", got.Body, got.FullText)
+	}
+	if got.Title != "Updated feed title" {
+		t.Fatalf("title did not refresh: %q", got.Title)
+	}
+
+	moved := sample("story", t1)
+	moved.URL = "https://example.com/new-story"
+	moved.Body = "new summary"
+	s.Upsert([]model.Item{moved})
+	got = s.Items()[0]
+	if got.Body != "new summary" || got.FullText {
+		t.Fatalf("changed URL kept old extracted body: body=%q full_text=%v", got.Body, got.FullText)
+	}
+}
+
+func TestSetExtractedTextPreservesSyncedFields(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	item := sample("story", t1)
+	item.Body = "feed summary"
+	item.Starred = true
+	s.Upsert([]model.Item{item})
+
+	extracted := "Extracted body\n\nSecond paragraph"
+	if !s.SetExtractedText("rss:story", item.URL, extracted, true, true) {
+		t.Fatal("SetExtractedText did not update item")
+	}
+	got := s.Items()[0]
+	if got.Body != extracted || !got.FullText || !got.FullTextChecked || !got.Starred || got.Title != item.Title {
+		t.Fatalf("after extraction = %+v", got)
+	}
+
+	update := sample("story", t1)
+	update.Title = "Title from sync"
+	update.Body = "Article URL: https://example.com/story Points: 10"
+	s.Upsert([]model.Item{update})
+	got = s.Items()[0]
+	if got.Body != extracted || !got.FullText || !got.FullTextChecked || got.Title != "Title from sync" {
+		t.Fatalf("summary refresh lost extracted fields or title: %+v", got)
+	}
+
+	if s.SetExtractedText("rss:story", "https://example.com/other", "other body", false, false) {
+		t.Fatal("SetExtractedText updated item with changed URL")
+	}
+	got = s.Items()[0]
+	if got.Body != extracted || !got.FullText {
+		t.Fatalf("URL mismatch changed item: %+v", got)
+	}
+
+	checked := sample("checked", t1)
+	checked.Body = "short summary"
+	s.Upsert([]model.Item{checked})
+	if !s.SetExtractedText("rss:checked", checked.URL, "short summary", false, true) {
+		t.Fatal("SetExtractedText did not record checked marker")
+	}
+	checkedUpdate := sample("checked", t1)
+	checkedUpdate.Body = "updated short summary"
+	s.Upsert([]model.Item{checkedUpdate})
+	var checkedGot model.Item
+	for _, it := range s.Items() {
+		if it.Key() == "rss:checked" {
+			checkedGot = it
+		}
+	}
+	if checkedGot.Body != "updated short summary" || checkedGot.FullText || !checkedGot.FullTextChecked {
+		t.Fatalf("checked marker lost or summary not refreshed: %+v", checkedGot)
+	}
+}
+
 func TestUpsertPreservesMediaLocalPath(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "items.json"))
 	if err != nil {
