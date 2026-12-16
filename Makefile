@@ -1,7 +1,9 @@
 GO := mise exec -- go
 NSGO := mise exec -- nsgo
+SECRETS_DIR ?= .pi/secrets
+RELEASE_TARGET ?= android_arm64
 
-.PHONY: fmt package
+.PHONY: fmt package release
 
 ## Format all Go code with gofmt.
 fmt:
@@ -11,3 +13,33 @@ fmt:
 package:
 	$(NSGO) build -target macos_arm64,android_arm64
 	ls -lh dist/releases
+
+## Build, verify, tag and publish the release declared in nsgo.yaml (run on master).
+release:
+	@set -eu; \
+	version="$$(awk '$$1 == "version:" {print $$2; exit}' nsgo.yaml)"; \
+	if [ -z "$$version" ]; then echo "release: cannot read version from nsgo.yaml" >&2; exit 1; fi; \
+	notes="docs/releases/v$$version.md"; \
+	if [ ! -f "$$notes" ]; then echo "release: missing $$notes" >&2; exit 1; fi; \
+	if [ "$$(git rev-parse --abbrev-ref HEAD)" != "master" ]; then echo "release: run from master" >&2; exit 1; fi; \
+	if [ -n "$$(git status --porcelain)" ]; then echo "release: working tree is not clean" >&2; exit 1; fi; \
+	key="$${NSGO_UPDATES_KEY:-$$(cat "$(SECRETS_DIR)/nsgo-updates-key" 2>/dev/null || true)}"; \
+	alias="$${ANDROID_KEY_ALIAS:-$$(cat "$(SECRETS_DIR)/android-key-alias.txt" 2>/dev/null || true)}"; \
+	ks_pass="$${NSGO_KEYSTORE_PASSWORD:-$$(cat "$(SECRETS_DIR)/android-keystore-password.txt" 2>/dev/null || true)}"; \
+	key_pass="$${NSGO_KEY_PASSWORD:-$$(cat "$(SECRETS_DIR)/android-key-password.txt" 2>/dev/null || true)}"; \
+	keystore="$${ANDROID_KEYSTORE:-$(SECRETS_DIR)/android-release.p12}"; \
+	if [ -z "$$key" ]; then echo "release: missing NSGO_UPDATES_KEY" >&2; exit 1; fi; \
+	if [ -z "$$alias" ]; then echo "release: missing ANDROID_KEY_ALIAS" >&2; exit 1; fi; \
+	if [ -z "$$ks_pass" ] || [ -z "$$key_pass" ]; then echo "release: missing keystore passwords" >&2; exit 1; fi; \
+	if [ ! -f "$$keystore" ]; then echo "release: missing keystore $$keystore" >&2; exit 1; fi; \
+	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null; then echo "release: tag v$$version already exists" >&2; exit 1; fi; \
+	targets="$(RELEASE_TARGET)"; \
+	verify_targets="$$(printf '%s' "$$targets" | tr ',' ' ')"; \
+	export NSGO_UPDATES_KEY="$$key" NSGO_KEYSTORE_PASSWORD="$$ks_pass" NSGO_KEY_PASSWORD="$$key_pass"; \
+	rm -rf dist/releases; \
+	$(NSGO) check; \
+	$(NSGO) build -target "$$targets" -keystore "$$keystore" -key-alias "$$alias" -release-notes "$$notes"; \
+	mise exec -- scripts/verify-release.sh "$$version" $$verify_targets; \
+	git tag "v$$version"; \
+	git push origin "v$$version"; \
+	gh release create "v$$version" dist/releases/*.* --title "Collect $$version" --notes-file "$$notes"
