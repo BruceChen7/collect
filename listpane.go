@@ -90,15 +90,23 @@ func (a *app) mobileListView(cx *core.Scope) core.Node {
 		},
 		Children: []core.Node{
 			col(core.Style{Padding: core.Symmetric(10, 16), Gap: 8},
-				txtf(cx, func() string {
-					if f := a.filter.Get(); f != "" {
-						return model.Source(f).Label()
-					}
-					return "收件箱"
-				}, 22, core.FontWeightBold, colors.Text),
-				txtf(cx, func() string {
-					return fmt.Sprintf("%d 未读 · Telegram / Raindrop / RSS · 本地同步", a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() }))
-				}, 12.5, core.FontWeightNormal, colors.Muted),
+				rowView(core.Style{AlignItems: core.AlignCenter, Gap: 8},
+					col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
+						txtf(cx, func() string {
+							if f := a.filter.Get(); f != "" {
+								return model.Source(f).Label()
+							}
+							return "收件箱"
+						}, 22, core.FontWeightBold, colors.Text),
+						txtf(cx, func() string {
+							return fmt.Sprintf("%d 未读 · Telegram / Raindrop / RSS · 本地同步", a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() }))
+						}, 12.5, core.FontWeightNormal, colors.Muted),
+					),
+					ui.IconButton{
+						Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
+						OnPress: a.openSettings,
+					},
+				),
 				a.sourceTabs(cx, "mobileSourceTabs"),
 				a.searchField(cx),
 				a.chipTabs(cx),

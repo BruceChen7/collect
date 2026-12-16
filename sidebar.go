@@ -64,6 +64,9 @@ func (a *app) sidebarView(cx *core.Scope) core.Node {
 			ui.Button{Text: "导入 Telegram 导出", Variant: ui.ButtonSecondary, Icon: lucide.Send,
 				OnPress: a.syncTelegram, Style: core.Style{Width: core.Pct(100)}},
 			core.View{Style: core.Style{Height: core.Pt(8)}},
+			ui.Button{Text: "设置", Variant: ui.ButtonSecondary, Icon: lucide.Settings, TestID: "settingsButton",
+				OnPress: a.openSettings, Style: core.Style{Width: core.Pct(100)}},
+			core.View{Style: core.Style{Height: core.Pt(8)}},
 			txt(cx, "本地存储 · 无后端 · 无 X（v1）", 11, core.FontWeightNormal, colors.Faint),
 		},
 	}

@@ -2,37 +2,44 @@
 
 > 写于 2026-12-16，基于 commit `b7d9dd7`（v1 骨架；该提交曾因作者邮箱对齐本地配置而重写，旧哈希 `02cabc5` 已替换）。原型与调研原文在 `.pi/`（见 `.pi/context.md` 的索引）。先读本文再读 `README.md`、`DESIGN.md`。
 >
+> 更新 2026-12-16：P0-2 已完成（见下，未提交）。P0-1 仍是最高优先未完成项，卡在选型拍板。
+>
 > 注：`.pi/` 是本机本地上下文，已在 `.gitignore` 中排除、不入库；新克隆的机器上不会有这三个文件，本文的待办结论不依赖它们存在。
 
 ## 当前状态快照
 
-- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 13/13 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
-- Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（5.2 MB，`dist/` 不入库，本地可重建）；
-- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 走环境变量 `RAINDROP_TOKEN`）；RSS 本地轮询（无后端，默认 2 个订阅硬编码在 `app.go:defaultFeeds`，ETag 条件请求）；Telegram 仅支持 tdl/Desktop 导出 JSON 导入（环境变量 `COLLECT_TELEGRAM_EXPORT`）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
+- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 48/48 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
+- Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
+- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，默认 2 个订阅硬编码在 `app.go:defaultFeeds`，ETag 条件请求）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工具链：mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
 
 ## 未做事项（按优先级）
 
-### P0-1 Telegram 直连登录（最大缺口）
+### P0-1 Telegram 直连登录（补齐版）✅ 已完成（2026-12-16 本地，未提交；真机登录待手动验证）
 
-现状：只有导出文件导入（`internal/sources/telegram.go` 的 `TelegramImport`），界面按钮仅在设了 `COLLECT_TELEGRAM_EXPORT` 时真正导入，否则只显示路径说明。
+选型结论（用户 2026-12-16 拍板）：方案 B 进程内 gotd（`github.com/gotd/td` v0.180.0，纯 Go），补齐模式不做实时订阅——用户确认「打开补齐就行」。导出文件导入保留兜底。
 
-要做：
+已实现（`telegram.go` + `internal/sources/telegram_live.go`/`telegram_session.go`）：
 
-1. 选型决策（先写 ADR 再编码）：(a) 调外部 `tdl`（iyear/tdl）做定时导出再导入——零登录态风险、可先落地；(b) 进程内 MTProto（Go 侧 gotdlib 类库）直连——体验完整但要管 session 与限速。调研结论在 `.pi/research/2026-12-16-collect-x-telegram-raindrop-rss-feasibility.md` 第 2 节（Bot API 不通、官方对非官方客户端登录账号的警告原文、Telethon 已 archived、Kurigram 是活跃 Pyrogram 分支）；
-2. 登录态保管：session 只进系统钥匙串/`cx.Secrets()` 或 DataDir 下权限 0600 文件，禁止进普通 Storage 与日志；
-3. 限速与退避：遍历 Saved Messages 按 FloodWait 退避、分页拉取、媒体只下缩略图（已定策略：缩略图先行、原图按需）；
-4. 范围确认：仅 Saved Messages 对话内容；频道内只点收藏未转存的内容采不到，需要用户先转存（导入路径已如此）。
+- 登录：设置页填 my.telegram.org 的 `api_id`（存 `settings.json`）+ `api_hash`（存 `cx.Secrets()`），手机号 → 验证码 → 两步验证密码分步登录（gotd `auth.Session` 状态机经 channel 桥接 UI）；登出先走 `AuthLogOut`，服务器失败则保留本机会话与密钥并提示重试、凭据不可用时明确只删本机，服务器成功或跳过才删本机会话与密钥；
+- 会话保管：gotd session 字节 AES-GCM 加密存 DataDir `telegram.session`（0600），32B 密钥 base64 进 `cx.Secrets()`（account `telegram_session_key`）；平台无安全存储时登录直接失败并明示，不落明文；
+- 补齐：`MessagesGetHistory` 以 `settings.json` 里持久化的连续游标（`telegram_sync_cursor`）为水位分页拉取（`MinID`/`OffsetID`）；首次播种以 `telegram_sync_seeded` 标记一次（播种值取本地最大 message_id、可为 0，播种后即使游标为 0 也永不从本地条目重算，水位即游标快照），拉到的条目先经 Upsert 落库，再合并写回 `settings.json`，写回成功才回主线程更新内存游标（写回失败仅提示游标未持久化、内存游标保持旧值、下次重叠补齐）；同步失败回 `idle` 步态（设置页显示「开始登录」而非「取消登录」），成功才置 `done`，登出操作与同步同享 10 分钟超时，失败保留已拉条目并报错、下次重叠补齐（Upsert 去重）；FloodWait 按服务端秒数退避重试（单次补齐总上限 5 次、单次等待上限 120 秒）；消息映射复用导出导入口径（实体首链接、UTF-16 偏移切片、媒体元信息）；打开 App 时检测到会话后自动补齐一次，侧栏同步按钮随时增量补齐；
+- 兜底不变：无会话时同步走导出文件导入（设置页选文件或 `COLLECT_TELEGRAM_EXPORT`）。
 
-验收：全新安装能扫码/验证码登录 → 同步 Saved → 增量同步不重复（external_id=message_id 去重已就绪）；失败可见原因且不清空本地数据。
+后续未做：QR 登录（需登录期 updates）；后台实时订阅（已确认补齐足够，暂不做）；媒体缩略图/原文件按需下载回填 `Media.LocalPath`；Saved 内编辑/删除消息的对账（补齐只拉水位之后的新消息，已删的旧条目不自动消失）。
 
-### P0-2 设置页与凭据安全（Raindrop token 收口）
+验证情况：`nsgo check` 通过；`nsgo test` 48/48（新增消息映射、水位推导、分页/FloodWait 编排假服务器、全过滤页无进展、服务消息全页跨页不中断、加密会话往返/错密钥/明文不落盘、api 凭据保存落 Secrets、无凭据登录校验、seed-0 部分失败后重同步、seed 失败释放操作位后可再同步、游标写回失败保持旧游标与已登录态、坏会话密钥显示登录表单、settings 合并写）；macOS 截图目检设置页两端；Android APK 构建成功（8.3 MB）。**真机登录未验**：需用户在设置页用自己账号走一遍手机号登录 → 同步 Saved → 重开 App 免登录自动补齐 → 再次同步新增 0 条；失败原因应显示在设置页与 sidebar 且本地数据不丢。范围仍为仅 Saved Messages 对话，频道内未转存收藏不可见（调研原文在 `.pi/research/2026-12-16-...` 第 2 节）。
 
-现状：`RAINDROP_TOKEN` 环境变量（`app.go:syncRaindrop`），仅开发期可用。
+### P0-2 设置页与凭据安全（Raindrop token 收口）✅ 已完成（2026-12-16 本地，未提交）
 
-要做：设置页表单填 Test token，存 `cx.Secrets()`（NSGo 技能文档明示：token 类只进 Secrets，不进 Storage）；同步按钮从设置读 token；环境变量保留作开发覆盖。Telegram 的 `COLLECT_TELEGRAM_EXPORT` 一并收进设置页（文件选择器 `cx.PickFiles`）。
+已实现（`settings.go` + `app.go`/`sidebar.go`/`listpane.go` 接线）：
 
-验收：无环境变量时在设置页填 token 即可同步 Raindrop；重启 app token 仍可读；仓库中无明文 token。
+- 设置 Dialog（`ui.Dialog`，桌面模态 / 移动端形态）：Raindrop Test token 掩码输入，保存进 `cx.Secrets()`（account `raindrop_token`，goroutine 读写 + `cx.Post` 回主线程，状态均离线程重算后回写）；状态行只报「已存入/环境变量生效中/无安全存储/读取失败/未保存」，永不回显 token 内容；钥匙串里有 token 时可清除（即使环境变量覆盖生效）；保存/清除/导入等操作结果同时回写 Dialog 内反馈行，移动端失败不只依赖桌面 sidebar 状态；关闭 Dialog 时清除未保存的 token 草稿并复位键盘编辑状态；
+- token 解析：环境变量 `RAINDROP_TOKEN` 优先（开发覆盖），否则读钥匙串；平台无安全存储（`ErrSecretsUnavailable`）时回落到环境变量，设置页与同步状态文案均明示；
+- Telegram 导出路径收进设置页：`cx.PickFiles` 选 `.json` 后立即导入，导入成功才把非临时文件（桌面）路径记入 DataDir `settings.json`（0600，tmp 写完 Sync 后 rename 并 sync 父目录），之后「导入 Telegram 导出」复用；移动端临时副本在回调内同步读入内存再导入、只导不记路径；`COLLECT_TELEGRAM_EXPORT` 仍可覆盖；
+- 入口：桌面 sidebar「设置」按钮、移动端标题栏齿轮。
+
+验证：`nsgo check` 通过；`nsgo test` 24/24 全绿（新增 11 例：纯解析函数、settings 文件往返含 0600 与损坏文件、填 token 落 Secrets 且新实例重播种后显示已保存、种子 token 显示与清除、环境变量生效态、关闭清除草稿、环境变量路径同步 Telegram、无 token 同步提示、桌面/移动设置截图）；macOS 真窗口截图已目检（`desktop-settings`、`mobile-settings`）；Android APK 构建成功（5.3 MB）。真机钥匙串读写未验（本机无 Android 设备在连；逻辑层以 `nsgotest` MemorySecrets 覆盖）。
 
 ### P1-1 RSS 订阅管理界面
 

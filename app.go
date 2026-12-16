@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,17 +31,42 @@ type app struct {
 	cx *core.Scope
 	st *store.Store
 
-	items      *core.Signal[[]model.Item]
-	filter     *core.Signal[string] // "" = all sources
-	chip       *core.Signal[string] // unread | star | all | archived
-	query      *core.Signal[string]
-	sel        *core.Signal[string] // selected item Key
-	detailOpen *core.Signal[bool]   // compact layout: showing detail page
-	editing    *core.Signal[bool]   // search field focused (guards j/k/s)
-	status     *core.Signal[string]
-	compact    *core.Memo[bool]
-	filtered   *core.Memo[[]model.Item]
-	selected   *core.Memo[*model.Item]
+	cfg settings
+
+	items        *core.Signal[[]model.Item]
+	filter       *core.Signal[string] // "" = all sources
+	chip         *core.Signal[string] // unread | star | all | archived
+	query        *core.Signal[string]
+	sel          *core.Signal[string] // selected item Key
+	detailOpen   *core.Signal[bool]   // compact layout: showing detail page
+	editing      *core.Signal[bool]   // search field focused (guards j/k/s)
+	status       *core.Signal[string]
+	settingsOpen *core.Signal[bool]
+	settingsMsg  *core.Signal[string]
+	tokenDraft   *core.Signal[string]
+	tokenState   *core.Signal[string]
+	secretSaved  *core.Signal[bool]
+	telegramPath *core.Signal[string]
+	tokenSeq     int
+
+	tgSessionSaved  *core.Signal[bool]
+	tgAuthorized    *core.Signal[bool]
+	tgCredsSaved    *core.Signal[bool]
+	tgStateSeq      int
+	tgOpCancel      context.CancelFunc
+	tgOpKind        string
+	tgPendingLogout bool
+	tgStep          *core.Signal[string]
+	tgPhoneDraft    *core.Signal[string]
+	tgCodeDraft     *core.Signal[string]
+	tgPassDraft     *core.Signal[string]
+	tgAPIIDDraft    *core.Signal[string]
+	tgAPIHashDraft  *core.Signal[string]
+	tgLogin         *telegramLogin
+	tgAutoSynced    bool
+	compact         *core.Memo[bool]
+	filtered        *core.Memo[[]model.Item]
+	selected        *core.Memo[*model.Item]
 
 	feedMu    sync.Mutex
 	feedState map[string]*sources.Feed
@@ -57,10 +83,13 @@ func Root(cx *core.Scope) core.Node {
 		st.Upsert(demoItems())
 	}
 
+	cfg, loadErr := loadSettings(filepath.Join(cx.DataDir(), "settings.json"))
+
 	a := &app{
 		cx:         cx,
 		st:         st,
-		items: core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
+		cfg:        cfg,
+		items:      core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
 		filter:     core.NewSignal(cx, ""),
 		chip:       core.NewSignal(cx, "unread"),
 		query:      core.NewSignal(cx, ""),
@@ -69,6 +98,29 @@ func Root(cx *core.Scope) core.Node {
 		editing:    core.NewSignal(cx, false),
 		status:     core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
 		feedState:  map[string]*sources.Feed{},
+	}
+	a.settingsOpen = core.NewSignal(cx, false)
+	a.settingsMsg = core.NewSignal(cx, "")
+	a.tokenDraft = core.NewSignal(cx, "")
+	a.tokenState = core.NewSignal(cx, tokenStateNone)
+	a.secretSaved = core.NewSignal(cx, false)
+	a.telegramPath = core.NewSignal(cx, pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath))
+	a.tgSessionSaved = core.NewSignal(cx, false)
+	a.tgAuthorized = core.NewSignal(cx, false)
+	a.tgCredsSaved = core.NewSignal(cx, false)
+	a.tgStep = core.NewSignal(cx, tgStepIdle)
+	a.tgPhoneDraft = core.NewSignal(cx, "")
+	a.tgCodeDraft = core.NewSignal(cx, "")
+	a.tgPassDraft = core.NewSignal(cx, "")
+	a.tgAPIIDDraft = core.NewSignal(cx, "")
+	a.tgAPIHashDraft = core.NewSignal(cx, "")
+	if a.cfg.TelegramAPIID > 0 {
+		a.tgAPIIDDraft.Set(fmt.Sprint(a.cfg.TelegramAPIID))
+	}
+	if loadErr != nil {
+		msg := "设置文件加载失败：" + loadErr.Error() + "，已按默认设置继续。"
+		a.status.Set(msg)
+		a.settingsMsg.Set(msg)
 	}
 	if items := st.Items(); len(items) > 0 {
 		a.sel.Set(items[0].Key())
@@ -112,10 +164,19 @@ func Root(cx *core.Scope) core.Node {
 		}
 	})
 
-	return core.Show{
-		When: func() bool { return a.compact.Get() },
-		Then: func(cx *core.Scope) core.Node { return a.mobileRoot(cx) },
-		Else: func(cx *core.Scope) core.Node { return a.desktopRoot(cx) },
+	a.refreshTokenState()
+	a.refreshTelegramState()
+
+	return core.View{
+		Style: fillStyle,
+		Children: []core.Node{
+			core.Show{
+				When: func() bool { return a.compact.Get() },
+				Then: func(cx *core.Scope) core.Node { return a.mobileRoot(cx) },
+				Else: func(cx *core.Scope) core.Node { return a.desktopRoot(cx) },
+			},
+			a.settingsDialog(cx),
+		},
 	}
 }
 
@@ -248,14 +309,20 @@ func (a *app) syncAll() {
 }
 
 func (a *app) syncRaindrop() {
-	token := os.Getenv("RAINDROP_TOKEN")
-	if token == "" {
-		a.setStatus("Raindrop 未同步：在启动环境里设置 RAINDROP_TOKEN（app.raindrop.io → Settings → Integrations 的 Test token）后点同步。")
-		return
-	}
 	a.setStatus("正在同步 Raindrop…")
 	cx := a.cx
 	go func() {
+		token, tokenErr := a.resolveRaindropToken()
+		if token == "" {
+			cx.Post(func() {
+				if errors.Is(tokenErr, core.ErrSecretsUnavailable) {
+					a.setStatus("Raindrop 未同步：当前平台没有安全存储，请用环境变量 RAINDROP_TOKEN 启动后点同步。")
+					return
+				}
+				a.setStatus("Raindrop 未同步：在「设置」里填 Test token 存入钥匙串，或在启动环境设置 RAINDROP_TOKEN 后点同步。")
+			})
+			return
+		}
 		items, err := (&sources.Raindrop{Token: token}).Sync(context.Background())
 		cx.Post(func() {
 			if err != nil {
@@ -312,23 +379,46 @@ func (a *app) syncRSS() {
 }
 
 func (a *app) syncTelegram() {
-	path := os.Getenv("COLLECT_TELEGRAM_EXPORT")
-	if path == "" {
-		a.setStatus("Telegram 直连登录是后续里程碑。当前路径：用 tdl 导出 Saved Messages 的 JSON，设置环境变量 COLLECT_TELEGRAM_EXPORT=<文件路径> 后点同步导入。")
+	if a.tgSessionSaved.Get() {
+		a.syncTelegramLive()
 		return
 	}
+	path := pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath)
+	if path == "" {
+		a.setFeedback("Telegram 未同步：在「设置」里登录 Telegram 账号后点同步增量补齐 Saved Messages，或用 tdl 导出 JSON 后在设置里选择导出文件导入。")
+		return
+	}
+	a.importTelegramFile(path, nil)
+}
+
+func (a *app) importTelegramFile(path string, onSuccess func(string)) {
 	a.setStatus("正在导入 Telegram 导出文件…")
 	cx := a.cx
 	go func() {
 		items, err := (sources.TelegramImport{Path: path}).Import(context.Background())
-		cx.Post(func() {
-			if err != nil {
-				a.setStatus("Telegram 导入失败：" + err.Error())
-				return
-			}
-			added := a.st.Upsert(items)
-			a.refresh()
-			a.setStatus(fmt.Sprintf("Telegram 导入完成：共 %d 条，新增 %d 条。", len(items), added))
-		})
+		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
 	}()
+}
+
+func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
+	a.setStatus("正在导入 Telegram 导出文件…")
+	cx := a.cx
+	go func() {
+		items, err := sources.ParseTelegramExport(data)
+		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
+	}()
+}
+
+func (a *app) finishTelegramImport(items []model.Item, err error, onSuccess func(string)) {
+	if err != nil {
+		a.setFeedback("Telegram 导入失败：" + err.Error())
+		return
+	}
+	added := a.st.Upsert(items)
+	a.refresh()
+	msg := fmt.Sprintf("Telegram 导入完成：共 %d 条，新增 %d 条。", len(items), added)
+	a.setFeedback(msg)
+	if onSuccess != nil {
+		onSuccess(msg)
+	}
 }
