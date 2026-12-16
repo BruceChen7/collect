@@ -1,0 +1,245 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+
+	"collect/internal/model"
+	"collect/internal/sources/raindrop"
+	"collect/internal/sources/rss"
+	"collect/internal/sources/telegram"
+)
+
+func (a *app) syncAll() {
+	a.syncRaindrop()
+	a.syncRSS(false)
+	a.syncTelegram()
+}
+
+func (a *app) syncRaindrop() {
+	if a.busyRaindrop.Get() {
+		return
+	}
+	a.busyRaindrop.Set(true)
+	a.setStatus("正在同步 Raindrop…")
+	cx := a.cx
+	go func() {
+		token, tokenErr := a.resolveRaindropToken()
+		if token == "" {
+			cx.Post(func() {
+				a.busyRaindrop.Set(false)
+				if errors.Is(tokenErr, core.ErrSecretsUnavailable) {
+					a.setStatus("Raindrop 未同步：当前平台没有安全存储，请用环境变量 RAINDROP_TOKEN 启动后点同步。")
+					return
+				}
+				a.setStatus("Raindrop 未同步：在「设置」里填 Test token 存入钥匙串，或在启动环境设置 RAINDROP_TOKEN 后点同步。")
+			})
+			return
+		}
+		items, err := (&raindrop.Raindrop{Token: token}).Sync(context.Background())
+		cx.Post(func() {
+			a.busyRaindrop.Set(false)
+			if err != nil {
+				a.setStatus("Raindrop 同步失败：" + err.Error())
+				return
+			}
+			added := a.st.Upsert(items)
+			a.refresh()
+			a.setStatus(fmt.Sprintf("Raindrop 同步完成：共 %d 条，新增 %d 条。", len(items), added))
+		})
+	}()
+}
+
+var defaultFeeds = []rss.Feed{
+	{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
+	{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases"},
+}
+
+type feedValidators struct {
+	etag         string
+	lastModified string
+}
+
+func rssPollDue(last time.Time, intervalMinutes int, now time.Time) bool {
+	if intervalMinutes <= 0 {
+		return false
+	}
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) >= time.Duration(intervalMinutes)*time.Minute
+}
+
+func (a *app) rssPollLoop(done <-chan struct{}) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			a.cx.Post(func() {
+				if rssPollDue(a.rssLastSync, a.cfg.RSSPollIntervalMinutes, time.Now()) {
+					a.syncRSS(true)
+				}
+			})
+		}
+	}
+}
+
+func (a *app) syncRSS(auto bool) {
+	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
+	if len(snapshot) == 0 {
+		if !auto {
+			a.setFeedback("RSS 未同步：还没有订阅，在「设置」里添加或导入 OPML。")
+		}
+		return
+	}
+	if a.rssBusy {
+		if !auto {
+			a.setFeedback("RSS 同步已在进行中。")
+		}
+		return
+	}
+	a.rssBusy = true
+	a.busyRSS.Set(true)
+	a.rssLastSync = time.Now()
+	if !auto {
+		a.setStatus("正在轮询 RSS…")
+	}
+	cx := a.cx
+	go func() {
+		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}, ExtractFullText: true}
+		var all []model.Item
+		var firstErr error
+		failures := 0
+		validators := map[string]feedValidators{}
+		for _, f := range snapshot {
+			state := sourceFeedFromSettings(f)
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			items, err := adapter.Fetch(ctx, &state)
+			cancel()
+			if err != nil {
+				failures++
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			validators[f.URL] = feedValidators{etag: state.ETag, lastModified: state.LastModified}
+			all = append(all, items...)
+		}
+		cx.Post(func() {
+			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
+				a.rssBusy = false
+				a.busyRSS.Set(false)
+				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
+				return
+			}
+			added := a.st.Upsert(all)
+			a.refresh()
+			msg := fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", len(all), added)
+			if failures > 0 {
+				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
+			}
+			if len(validators) == 0 {
+				a.rssBusy = false
+				a.busyRSS.Set(false)
+				if !auto || added > 0 || failures > 0 {
+					a.setFeedback(msg)
+				}
+				return
+			}
+			go func() {
+				err := a.updateSettings(func(s *settings) {
+					for i := range s.Feeds {
+						if v, ok := validators[s.Feeds[i].URL]; ok {
+							s.Feeds[i].ETag = v.etag
+							s.Feeds[i].LastModified = v.lastModified
+						}
+					}
+				})
+				cx.Post(func() {
+					a.rssBusy = false
+					a.busyRSS.Set(false)
+					persistFailed := false
+					if err != nil {
+						msg += "但校验器未持久化：" + err.Error()
+						persistFailed = true
+						_ = a.reloadFeedsFromDisk()
+					} else if rerr := a.reloadFeedsFromDisk(); rerr != nil {
+						msg += "但校验器未持久化：" + rerr.Error()
+						persistFailed = true
+					}
+					if !auto || persistFailed || added > 0 || failures > 0 {
+						a.setFeedback(msg)
+					}
+				})
+			}()
+		})
+	}()
+}
+
+func (a *app) syncTelegram() {
+	if a.telegramLoggedIn() {
+		a.syncTelegramLive()
+		return
+	}
+	path := pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath)
+	if path == "" {
+		a.setFeedback("Telegram 未同步：在「设置」里登录 Telegram 账号后点同步增量补齐 Saved Messages，或用 tdl 导出 JSON 后在设置里选择导出文件导入。")
+		return
+	}
+	a.importTelegramFile(path, nil)
+}
+
+func (a *app) importTelegramFile(path string, onSuccess func(string)) {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		a.setFeedback("Telegram 同步/导入已在进行中。")
+		return
+	}
+	a.setStatus("正在导入 Telegram 导出文件…")
+	a.busyTelegram.Set(true)
+	cx := a.cx
+	go func() {
+		items, err := (telegram.TelegramImport{Path: path}).Import(context.Background())
+		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
+	}()
+}
+
+func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		a.setFeedback("Telegram 同步/导入已在进行中。")
+		return
+	}
+	a.setStatus("正在导入 Telegram 导出文件…")
+	a.busyTelegram.Set(true)
+	cx := a.cx
+	go func() {
+		items, err := telegram.ParseTelegramExport(data)
+		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
+	}()
+}
+
+func (a *app) finishTelegramImport(items []model.Item, err error, onSuccess func(string)) {
+	a.busyTelegram.Set(false)
+	a.refreshTelegramState()
+	if err != nil {
+		a.setFeedback("Telegram 导入失败：" + err.Error())
+		return
+	}
+	added := a.st.Upsert(items)
+	a.refresh()
+	a.startXPreviewEnrichment()
+	msg := fmt.Sprintf("Telegram 导入完成：共 %d 条，新增 %d 条。", len(items), added)
+	a.setFeedback(msg)
+	if onSuccess != nil {
+		onSuccess(msg)
+	}
+}

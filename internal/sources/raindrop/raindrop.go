@@ -1,4 +1,4 @@
-package sources
+package raindrop
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"collect/internal/model"
+	source "collect/internal/sources/sourceutil"
 )
 
 // DefaultRaindropBase is the public API origin.
@@ -136,7 +137,7 @@ func mapRaindrop(ri raindropItem, now time.Time) model.Item {
 		Container:  ri.Collection.Title,
 		Starred:    ri.Important,
 		Unread:     true,
-		SavedAt:    parseTime(ri.Created),
+		SavedAt:    source.ParseTime(ri.Created),
 		SyncedAt:   now,
 	}
 	if ri.Cover != "" {

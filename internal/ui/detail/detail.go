@@ -1,9 +1,6 @@
-package main
+package detail
 
 import (
-	"fmt"
-	"net/url"
-	"path/filepath"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -11,17 +8,28 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"collect/internal/model"
+	"collect/internal/ui/kit"
 )
 
-func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
+type Props struct {
+	Selected        func() *model.Item
+	Compact         bool
+	OnBack          func()
+	OnOpenOriginal  func()
+	OnToggleStar    func()
+	OnToggleArchive func()
+	OnCopyLink      func()
+}
+
+func View(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
-	sel := func() *model.Item { return a.selected.Get() }
+	sel := p.Selected
 
 	toolbar := []core.Node{}
-	if compact {
+	if p.Compact {
 		toolbar = append(toolbar, ui.Button{
 			Text: "返回", Variant: ui.ButtonGhost, Icon: lucide.ChevronLeft,
-			OnPress: func() { a.detailOpen.Set(false) },
+			OnPress: p.OnBack,
 		})
 	}
 	toolbar = append(toolbar,
@@ -30,7 +38,7 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 			Variant:  ui.ButtonPrimary,
 			Icon:     lucide.ExternalLink,
 			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
-			OnPress:  a.openOriginal,
+			OnPress:  p.OnOpenOriginal,
 			TestID:   "openOriginal",
 		},
 		ui.Button{
@@ -42,7 +50,7 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 				}
 				return "星标"
 			},
-			OnPress: a.toggleStar,
+			OnPress: p.OnToggleStar,
 			TestID:  "starToggle",
 			LabelFunc: func() string {
 				if it := sel(); it != nil && it.Starred {
@@ -60,19 +68,19 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 				}
 				return "归档"
 			},
-			OnPress: a.toggleArchive,
+			OnPress: p.OnToggleArchive,
 		},
 		core.View{Style: core.Style{FlexGrow: 1}},
 		ui.Button{
 			Variant: ui.ButtonGhost, Icon: lucide.Copy,
 			Label:    "复制链接",
 			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
-			OnPress:  a.copySelectedLink,
+			OnPress:  p.OnCopyLink,
 		},
 	)
 
 	return core.View{
-		Style: fillStyle,
+		Style: kit.FillStyle,
 		StyleFunc: func() core.Style {
 			return core.Style{Background: cx.Palette().Background}
 		},
@@ -80,24 +88,24 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 			core.Show{
 				When: func() bool { return sel() == nil },
 				Then: func(*core.Scope) core.Node {
-					return col(core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(40), Gap: 8},
+					return kit.Col(core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(40), Gap: 8},
 						core.Icon{SVG: lucide.Inbox(), StyleFunc: func() core.Style {
 							return core.Style{Width: core.Pt(36), Height: core.Pt(36), Color: ui.ColorsOf(cx).Faint()}
 						}},
-						txt(cx, "还没有选中条目", 16, core.FontWeightSemibold, colors.Text),
-						txt(cx, "从左侧列表选择一条收藏开始阅读。", 13, core.FontWeightNormal, colors.Muted),
+						kit.Txt(cx, "还没有选中条目", 16, core.FontWeightSemibold, colors.Text),
+						kit.Txt(cx, "从左侧列表选择一条收藏开始阅读。", 13, core.FontWeightNormal, colors.Muted),
 					)
 				},
 				Else: func(*core.Scope) core.Node {
-					return col(core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
-						rowView(core.Style{Padding: core.Symmetric(8, 12), Gap: 8, AlignItems: core.AlignCenter}, toolbar...),
+					return kit.Col(core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
+						kit.RowView(core.Style{Padding: core.Symmetric(8, 12), Gap: 8, AlignItems: core.AlignCenter}, toolbar...),
 						core.View{StyleFunc: func() core.Style {
 							return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 						}},
 						core.Scroll{
-							Style: fillStyle,
+							Style: kit.FillStyle,
 							Children: []core.Node{
-								a.detailBody(cx),
+								detailBody(cx, p),
 							},
 						},
 					)
@@ -107,75 +115,13 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 	}
 }
 
-func inlinePreview(it model.Item) (src string, video bool, ok bool) {
-	if len(it.Media) == 0 {
-		return "", false, false
-	}
-	m := it.Media[0]
-	if m.LocalPath != "" {
-		return (&url.URL{Scheme: "file", Path: filepath.ToSlash(m.LocalPath)}).String(), false, true
-	}
-	if !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
-		return "", false, false
-	}
-	return m.URL, strings.HasPrefix(m.MIME, "video/"), true
-}
-
-func mediaMetaLabel(it model.Item) string {
-	if len(it.Media) == 0 {
-		return kindLabel(it.Kind)
-	}
-	m := it.Media[0]
-	s := kindLabel(it.Kind)
-	if m.MIME != "" {
-		s += " · " + m.MIME
-	}
-	if m.Width > 0 && m.Height > 0 {
-		s += fmt.Sprintf(" · %d×%d", m.Width, m.Height)
-	}
-	return s
-}
-
-func mediaSummaryHint(it model.Item) string {
-	if _, _, ok := inlinePreview(it); ok {
-		if it.Kind == model.KindLink {
-			return "上方为链接预览图。"
-		}
-		return "上方为内联预览（Telegram 缩略图自动下载，原图按需）。"
-	}
-	if it.Source == model.SourceTelegram {
-		if it.Kind == model.KindImage || it.Kind == model.KindVideo {
-			return "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。"
-		}
-		if it.Kind == model.KindLink && len(it.Media) > 0 && strings.HasPrefix(it.Media[0].MIME, "image/") {
-			return "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。"
-		}
-	}
-	return "该媒体暂无内联预览。"
-}
-
-func detailParagraphs(title, rawURL, body string) []string {
-	parts := strings.Split(body, "\n\n")
-	out := make([]string, 0, len(parts))
-	title = strings.TrimSpace(title)
-	rawURL = strings.TrimSpace(rawURL)
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" || p == title || (rawURL != "" && p == rawURL) {
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
-func (a *app) mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
+func mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
 	return core.Dynamic(func(*core.Scope) core.Node {
 		it := sel()
 		if it == nil {
 			return nil
 		}
-		src, video, ok := inlinePreview(*it)
+		src, video, ok := kit.InlinePreview(*it)
 		if !ok {
 			return nil
 		}
@@ -196,24 +142,24 @@ func (a *app) mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
 	})
 }
 
-func (a *app) detailBody(cx *core.Scope) core.Node {
+func detailBody(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
-	sel := func() *model.Item { return a.selected.Get() }
+	sel := p.Selected
 	paragraphs := func() []string {
 		it := sel()
 		if it == nil || strings.TrimSpace(it.Body) == "" {
 			return nil
 		}
-		return detailParagraphs(it.Title, it.URL, it.Body)
+		return kit.DetailParagraphs(it.Title, it.URL, it.Body)
 	}
 
-	return col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14},
-		rowView(core.Style{Gap: 8, AlignItems: core.AlignCenter},
+	return kit.Col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14},
+		kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter},
 			core.Show{
 				When: func() bool { return sel() != nil },
-				Then: func(*core.Scope) core.Node { return sourceTile(cx, sel().Source, 22) },
+				Then: func(*core.Scope) core.Node { return kit.SourceTile(cx, sel().Source, 22) },
 			},
-			txtf(cx, func() string {
+			kit.Txtf(cx, func() string {
 				it := sel()
 				if it == nil {
 					return ""
@@ -227,7 +173,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			ui.Badge{
 				TextFunc: func() string {
 					if it := sel(); it != nil {
-						return kindLabel(it.Kind)
+						return kit.KindLabel(it.Kind)
 					}
 					return ""
 				},
@@ -248,7 +194,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 				return core.Style{FontSize: 24, LineHeight: 32, FontWeight: core.FontWeightBold, Color: cx.Palette().Text}
 			},
 		},
-		txtf(cx, func() string {
+		kit.Txtf(cx, func() string {
 			it := sel()
 			if it == nil {
 				return ""
@@ -260,7 +206,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			if d := it.Domain(); d != "" {
 				parts = append(parts, d)
 			}
-			parts = append(parts, "收藏于 "+fmtFull(it.SavedAt))
+			parts = append(parts, "收藏于 "+kit.FmtFull(it.SavedAt))
 			return strings.Join(parts, " · ")
 		}, 12.5, core.FontWeightNormal, colors.Muted),
 
@@ -276,11 +222,11 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 		core.Show{
 			When: func() bool { return len(paragraphs()) == 0 },
 			Then: func(*core.Scope) core.Node {
-				return txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
+				return kit.Txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
 			},
 		},
 
-		a.mediaPreview(cx, sel),
+		mediaPreview(cx, sel),
 
 		// media summary (thumbnail-first policy: local file arrives only after download)
 		core.Show{
@@ -300,22 +246,22 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 							if it == nil {
 								return lucide.FileText()
 							}
-							return iconForKind(it.Kind)()
+							return kit.IconForKind(it.Kind)()
 						}, Style: core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: cx.Palette().TextMuted}},
-						col(core.Style{Gap: 2},
-							txtf(cx, func() string {
+						kit.Col(core.Style{Gap: 2},
+							kit.Txtf(cx, func() string {
 								it := sel()
 								if it == nil || len(it.Media) == 0 {
 									return ""
 								}
-								return mediaMetaLabel(*it)
+								return kit.MediaMetaLabel(*it)
 							}, 13, core.FontWeightSemibold, colors.Text),
-							txtf(cx, func() string {
+							kit.Txtf(cx, func() string {
 								it := sel()
 								if it == nil || len(it.Media) == 0 {
 									return ""
 								}
-								return mediaSummaryHint(*it)
+								return kit.MediaSummaryHint(*it)
 							}, 12, core.FontWeightNormal, colors.Muted),
 						),
 					},
@@ -329,7 +275,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			Then: func(*core.Scope) core.Node {
 				return core.View{
 					TestID:  "originalLinkCard",
-					OnPress: func(core.PressEvent) { a.openOriginal() },
+					OnPress: func(core.PressEvent) { p.OnOpenOriginal() },
 					StyleFunc: func() core.Style {
 						return core.Style{
 							Direction: core.Row, Gap: 12, AlignItems: core.AlignCenter,
@@ -348,16 +294,16 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 								}
 							},
 							Children: []core.Node{
-								txtf(cx, func() string {
+								kit.Txtf(cx, func() string {
 									it := sel()
 									if it == nil || it.Domain() == "" {
 										return "?"
 									}
-									return domainInitial(it.Domain())
+									return kit.DomainInitial(it.Domain())
 								}, 14, core.FontWeightBold, colors.Muted),
 							},
 						},
-						col(core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)},
+						kit.Col(core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)},
 							core.Text{
 								ContentFunc: func() string {
 									if it := sel(); it != nil {
@@ -370,7 +316,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 									return core.Style{FontSize: 13, Color: cx.Palette().Accent}
 								},
 							},
-							txtf(cx, func() string {
+							kit.Txtf(cx, func() string {
 								it := sel()
 								if it == nil {
 									return ""
@@ -388,7 +334,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 		core.Show{
 			When: func() bool { it := sel(); return it != nil && len(it.Tags) > 0 },
 			Then: func(*core.Scope) core.Node {
-				return rowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
+				return kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
 					core.Each(
 						func() []string {
 							it := sel()
@@ -408,36 +354,36 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 		core.View{StyleFunc: func() core.Style {
 			return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 		}},
-		col(core.Style{Gap: 4},
-			a.provRow(cx, "来源", func() string {
+		kit.Col(core.Style{Gap: 4},
+			provRow(cx, "来源", func() string {
 				it := sel()
 				if it == nil {
 					return ""
 				}
 				return it.Source.Label() + " · " + it.Container
 			}),
-			a.provRow(cx, "外部 ID", func() string {
+			provRow(cx, "外部 ID", func() string {
 				it := sel()
 				if it == nil {
 					return ""
 				}
 				return it.ExternalID
 			}),
-			a.provRow(cx, "收藏时间（来源侧）", func() string {
+			provRow(cx, "收藏时间（来源侧）", func() string {
 				it := sel()
 				if it == nil {
 					return ""
 				}
-				return fmtFull(it.SavedAt)
+				return kit.FmtFull(it.SavedAt)
 			}),
-			a.provRow(cx, "同步时间（本机）", func() string {
+			provRow(cx, "同步时间（本机）", func() string {
 				it := sel()
 				if it == nil {
 					return ""
 				}
-				return fmtFull(it.SyncedAt)
+				return kit.FmtFull(it.SyncedAt)
 			}),
-			a.provRow(cx, "本地状态", func() string {
+			provRow(cx, "本地状态", func() string {
 				it := sel()
 				if it == nil {
 					return ""
@@ -459,11 +405,11 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 	)
 }
 
-func (a *app) provRow(cx *core.Scope, label string, value func() string) core.Node {
+func provRow(cx *core.Scope, label string, value func() string) core.Node {
 	colors := ui.ColorsOf(cx)
-	return rowView(core.Style{Gap: 10},
+	return kit.RowView(core.Style{Gap: 10},
 		core.View{Style: core.Style{Width: core.Pt(120), FlexShrink: core.NoShrink},
-			Children: []core.Node{txt(cx, label, 12, core.FontWeightSemibold, colors.Muted)}},
-		txtf(cx, value, 12.5, core.FontWeightNormal, colors.Text),
+			Children: []core.Node{kit.Txt(cx, label, 12, core.FontWeightSemibold, colors.Muted)}},
+		kit.Txtf(cx, value, 12.5, core.FontWeightNormal, colors.Text),
 	)
 }

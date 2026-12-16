@@ -1,4 +1,4 @@
-package main
+package theme
 
 import (
 	"github.com/nsgo-dev/nsgo/core"
@@ -6,10 +6,10 @@ import (
 	"collect/internal/model"
 )
 
-// newTheme is the app's whole visual system: semantic palette roles for
+// New builds the app's visual system: semantic palette roles for
 // light and dark, plus named source colors. Components read roles through
 // ui.ColorsOf / cx.Palette, never raw hex; only this file carries literals.
-func newTheme() *core.Theme {
+func New() *core.Theme {
 	t := core.DefaultTheme().Clone()
 
 	light := &t.Light
@@ -55,8 +55,8 @@ func newTheme() *core.Theme {
 	return t
 }
 
-// sourceColor resolves a source's named theme color reactively.
-func sourceColor(cx *core.Scope, s model.Source) core.Color {
+// SourceColor resolves a source's named theme color reactively.
+func SourceColor(cx *core.Scope, s model.Source) core.Color {
 	p := cx.Palette()
 	name := "src-" + string(s)
 	if c, ok := p.Color(name); ok {
@@ -66,7 +66,7 @@ func sourceColor(cx *core.Scope, s model.Source) core.Color {
 }
 
 // starColor resolves the star accent reactively.
-func starColor(cx *core.Scope) core.Color {
+func StarColor(cx *core.Scope) core.Color {
 	p := cx.Palette()
 	if c, ok := p.Color("star"); ok {
 		return c

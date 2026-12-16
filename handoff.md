@@ -2,6 +2,8 @@
 
 > 写于 2026-12-16，基于 commit `b7d9dd7`（v1 骨架；该提交曾因作者邮箱对齐本地配置而重写，旧哈希 `02cabc5` 已替换）。原型与调研原文在 `.pi/`（见 `.pi/context.md` 的索引）。先读本文再读 `README.md`、`DESIGN.md`。
 >
+> 目录结构已按领域重组：应用状态/编排在 `internal/app/`，界面领域包在 `internal/ui/{theme,kit,sidebar,list,detail,settings}/`，来源适配器在 `internal/sources/{raindrop,rss,telegram,x,sourceutil}/`；下文旧文件路径仅作历史记录。
+>
 > 更新 2026-12-16：P0-2 已完成（见下，未提交）。P0-1 仍是最高优先未完成项，卡在选型拍板。
 >
 > 注：`.pi/` 是本机本地上下文，已在 `.gitignore` 中排除、不入库；新克隆的机器上不会有这三个文件，本文的待办结论不依赖它们存在。
@@ -93,7 +95,7 @@
 ```sh
 mise exec -- nsgo check
 mise exec -- nsgo test
-mise exec -- nsgo test -target macos -run TestScreenshot .   # 目检 .nsgo/test/screenshots/macos/
+mise exec -- nsgo test -target macos -run TestScreenshot ./internal/app   # 目检 internal/app/.nsgo/test/screenshots/macos/
 mise exec -- nsgo build -target android_arm64                # 产物在 dist/releases/
-mise exec -- nsgo test -target android -run TestScreenshotMobile .  # 模拟器真机核对（有设备时）
+mise exec -- nsgo test -target android -run TestScreenshotMobile ./internal/app  # 模拟器真机核对（有设备时）
 ```

@@ -1,0 +1,168 @@
+package app
+
+import (
+	"os"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/base"
+
+	"collect/internal/model"
+	detailui "collect/internal/ui/detail"
+	listui "collect/internal/ui/list"
+	settingsui "collect/internal/ui/settings"
+	sidebarui "collect/internal/ui/sidebar"
+)
+
+func (a *app) setEditing(v bool) { a.editing.Set(v) }
+
+func (a *app) countWhere(pred func(model.Item) bool) int {
+	n := 0
+	for _, it := range a.items.Get() {
+		if pred(it) {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *app) sidebarProps() sidebarui.Props {
+	return sidebarui.Props{
+		CountWhere:       a.countWhere,
+		Filter:           func() string { return a.filter.Get() },
+		SetFilter:        func(v string) { a.filter.Set(v) },
+		Chip:             func() string { return a.chip.Get() },
+		SetChip:          func(v string) { a.chip.Set(v) },
+		Query:            func() string { return a.query.Get() },
+		SetQuery:         func(v string) { a.query.Set(v) },
+		SearchRef:        a.searchRef,
+		SetEditing:       a.setEditing,
+		Status:           func() string { return a.status.Get() },
+		BusyRaindrop:     func() bool { return a.busyRaindrop.Get() },
+		BusyRSS:          func() bool { return a.busyRSS.Get() },
+		BusyTelegram:     func() bool { return a.busyTelegram.Get() },
+		TelegramLoggedIn: a.telegramLoggedIn,
+		OnSyncRaindrop:   a.syncRaindrop,
+		OnSyncRSS:        func() { a.syncRSS(false) },
+		OnSyncTelegram:   a.syncTelegram,
+		OnSettings:       a.openSettings,
+	}
+}
+
+func (a *app) listProps() listui.Props {
+	return listui.Props{
+		Filter:      func() string { return a.filter.Get() },
+		SetFilter:   func(v string) { a.filter.Set(v) },
+		Chip:        func() string { return a.chip.Get() },
+		SetChip:     func(v string) { a.chip.Set(v) },
+		Query:       func() string { return a.query.Get() },
+		SetQuery:    func(v string) { a.query.Set(v) },
+		SearchRef:   a.searchRef,
+		SetEditing:  a.setEditing,
+		Filtered:    func() []model.Item { return a.filtered.Get() },
+		SelectedKey: func() string { return a.sel.Get() },
+		SelectKey:   a.selectKey,
+		Status:      func() string { return a.status.Get() },
+		UnreadCount: func() int {
+			return a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() })
+		},
+		BusyAll: func() bool {
+			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get()
+		},
+		OnSyncAll:   a.syncAll,
+		OnSettings:  a.openSettings,
+		CloseDetail: func() { a.detailOpen.Set(false) },
+	}
+}
+
+func (a *app) detailProps(compact bool) detailui.Props {
+	return detailui.Props{
+		Selected:        func() *model.Item { return a.selected.Get() },
+		Compact:         compact,
+		OnBack:          func() { a.detailOpen.Set(false) },
+		OnOpenOriginal:  a.openOriginal,
+		OnToggleStar:    a.toggleStar,
+		OnToggleArchive: a.toggleArchive,
+		OnCopyLink:      a.copySelectedLink,
+	}
+}
+
+func (a *app) telegramPathText() string {
+	if env := strings.TrimSpace(os.Getenv("COLLECT_TELEGRAM_EXPORT")); env != "" {
+		return env + "（环境变量生效中）"
+	}
+	if p := a.telegramPath.Get(); p != "" {
+		return p
+	}
+	return "未选择。用 tdl 从 Telegram 导出 Saved Messages 的 JSON 后在这里选择。"
+}
+
+func (a *app) settingsDialogProps() settingsui.Props {
+	return settingsui.Props{
+		Open: func() bool { return a.settingsOpen.Get() },
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if open {
+				a.tokenDraft.Set("")
+				a.refreshTokenState()
+				return
+			}
+			a.closeSettings()
+		},
+		Message:    func() string { return a.settingsMsg.Get() },
+		OnClose:    a.closeSettings,
+		SetEditing: a.setEditing,
+		Token: settingsui.TokenProps{
+			Draft:     func() string { return a.tokenDraft.Get() },
+			SetDraft:  func(v string) { a.tokenDraft.Set(v) },
+			StateText: a.tokenStateText,
+			Saved:     func() bool { return a.secretSaved.Get() },
+			OnSave:    func() { a.saveRaindropToken(a.tokenDraft.Get()) },
+			OnClear:   a.clearRaindropToken,
+		},
+		Telegram: settingsui.TelegramProps{
+			StateText:        a.telegramLoginStateText,
+			ShowLoginForm:    func() bool { return !a.telegramLoggedIn() || !a.tgCredsSaved.Get() },
+			APIIDDraft:       func() string { return a.tgAPIIDDraft.Get() },
+			SetAPIIDDraft:    func(v string) { a.tgAPIIDDraft.Set(v) },
+			APIHashDraft:     func() string { return a.tgAPIHashDraft.Get() },
+			SetAPIHashDraft:  func(v string) { a.tgAPIHashDraft.Set(v) },
+			PhoneDraft:       func() string { return a.tgPhoneDraft.Get() },
+			SetPhoneDraft:    func(v string) { a.tgPhoneDraft.Set(v) },
+			CodeDraft:        func() string { return a.tgCodeDraft.Get() },
+			SetCodeDraft:     func(v string) { a.tgCodeDraft.Set(v) },
+			PassDraft:        func() string { return a.tgPassDraft.Get() },
+			SetPassDraft:     func(v string) { a.tgPassDraft.Set(v) },
+			Idle:             func() bool { return a.tgStep.Get() == tgStepIdle },
+			WaitingCode:      func() bool { return a.tgStep.Get() == tgStepCode },
+			WaitingPassword:  func() bool { return a.tgStep.Get() == tgStepPassword },
+			SessionSaved:     func() bool { return a.tgSessionSaved.Get() },
+			PathText:         a.telegramPathText,
+			OnSaveCreds:      a.saveTelegramCreds,
+			OnStartLogin:     a.startTelegramLogin,
+			OnSubmitCode:     a.submitTelegramCode,
+			OnSubmitPassword: a.submitTelegramPassword,
+			OnCancelLogin:    a.cancelTelegramLogin,
+			OnLogout:         a.logoutTelegram,
+			OnPickExport:     a.pickTelegramExport,
+		},
+		RSS: settingsui.RSSProps{
+			Feeds: func() []settingsui.FeedRow {
+				var rows []settingsui.FeedRow
+				for _, f := range a.feedsSig.Get() {
+					rows = append(rows, settingsui.FeedRow{URL: f.URL, Title: f.Title})
+				}
+				return rows
+			},
+			URLDraft:         func() string { return a.rssURLDraft.Get() },
+			SetURLDraft:      func(v string) { a.rssURLDraft.Set(v) },
+			TitleDraft:       func() string { return a.rssTitleDraft.Get() },
+			SetTitleDraft:    func(v string) { a.rssTitleDraft.Set(v) },
+			IntervalDraft:    func() string { return a.rssIntervalDraft.Get() },
+			SetIntervalDraft: func(v string) { a.rssIntervalDraft.Set(v) },
+			OnAdd:            a.addFeed,
+			OnDelete:         a.deleteFeed,
+			OnPickOPML:       a.pickOPML,
+			OnExportOPML:     a.exportOPML,
+			OnSaveInterval:   a.saveRSSInterval,
+		},
+	}
+}

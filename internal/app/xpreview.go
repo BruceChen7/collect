@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"net/http"
@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"collect/internal/model"
-	"collect/internal/sources"
+	xsource "collect/internal/sources/x"
 )
 
-var fetchXPreview = sources.FetchXPreview
+var fetchXPreview = xsource.FetchXPreview
 
 func (a *app) startXPreviewEnrichment() {
 	if a.xPreviewBusy {
@@ -20,7 +20,7 @@ func (a *app) startXPreviewEnrichment() {
 	}
 	var pending []model.Item
 	for _, it := range a.st.Items() {
-		if !sources.NeedsXPreview(it) || a.xPreviewTried[it.Key()] {
+		if !xsource.NeedsXPreview(it) || a.xPreviewTried[it.Key()] {
 			continue
 		}
 		a.xPreviewTried[it.Key()] = true
@@ -50,7 +50,7 @@ func (a *app) startXPreviewEnrichment() {
 				if err != nil || preview.Empty() {
 					return
 				}
-				updated, changed := sources.ApplyXPreview(it, preview)
+				updated, changed := xsource.ApplyXPreview(it, preview)
 				if !changed {
 					return
 				}
