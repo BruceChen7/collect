@@ -279,11 +279,14 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			When: func() bool { it := sel(); return it != nil && it.URL != "" },
 			Then: func(*core.Scope) core.Node {
 				return core.View{
+					TestID: "originalLinkCard",
+					OnPress: func(core.PressEvent) { a.openOriginal() },
 					StyleFunc: func() core.Style {
 						return core.Style{
 							Direction: core.Row, Gap: 12, AlignItems: core.AlignCenter,
 							Padding: core.All(14), CornerRadius: 12,
 							BorderWidth: 1, BorderColor: cx.Palette().Border,
+							Hover: &core.Style{BorderColor: cx.Palette().Accent},
 						}
 					},
 					Children: []core.Node{
