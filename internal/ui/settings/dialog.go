@@ -94,6 +94,10 @@ const (
 	PaneTelegram = "telegram"
 	PaneRSS      = "rss"
 	PaneUpdate   = "update"
+
+	// Style.Merge skips zero values, so tiny positive top radii override
+	// the bottom sheet's default rounded corners on a full-screen mobile dialog.
+	mobileSheetRadius core.Points = 0.01
 )
 
 func Dialog(cx *core.Scope, p Props) core.Node {
@@ -110,7 +114,7 @@ func Dialog(cx *core.Scope, p Props) core.Node {
 				return core.Style{
 					Width: core.Pt(win.Width), Height: core.Pt(win.Height),
 					MaxWidth: core.Pt(win.Width), MaxHeight: core.Pt(win.Height),
-					CornerRadius: 0, BorderWidth: 0,
+					CornerRadius: 0, CornerRadii: core.Corners{TopLeft: mobileSheetRadius, TopRight: mobileSheetRadius}, BorderWidth: 0,
 					Background: colors.Background(), BorderColor: colors.Border(),
 				}
 			}

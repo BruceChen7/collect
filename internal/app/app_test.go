@@ -324,6 +324,9 @@ func TestSettingsMobileFullScreenAndGeometry(t *testing.T) {
 	if dlg.Frame.Size.Width != 390 || dlg.Frame.Size.Height != 844 {
 		t.Fatalf("mobile settings dialog frame = %v, want full window 390x844", dlg.Frame.Size)
 	}
+	if c := dlg.Style.Corners; c.TopLeft > 0.1 || c.TopRight > 0.1 {
+		t.Fatalf("mobile settings top corners = %+v, want square full-screen corners", c)
+	}
 	app.Press("id:settingsTab-rss")
 	waitText(t, app, "定时轮询")
 	if h := app.Find("id:saveRSSInterval").Frame.Size.Height; h != 44 {
