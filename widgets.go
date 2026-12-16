@@ -137,6 +137,21 @@ func excerptOf(body string) string {
 	return body
 }
 
+func rowExcerpt(title, rawURL, body string) string {
+	ex := excerptOf(body)
+	if ex == "" || ex == strings.TrimSpace(title) || (rawURL != "" && ex == strings.TrimSpace(rawURL)) {
+		return ""
+	}
+	return ex
+}
+
+func domainInitial(domain string) string {
+	for _, r := range domain {
+		return strings.ToUpper(string(r))
+	}
+	return "?"
+}
+
 func domainLabel(it model.Item) string {
 	if d := it.Domain(); d != "" {
 		return d

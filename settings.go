@@ -589,7 +589,7 @@ func (a *app) pickTelegramExport() {
 }
 
 func (a *app) telegramLoginStateText() string {
-	if a.tgAuthorized.Get() {
+	if a.telegramLoggedIn() && a.tgCredsSaved.Get() {
 		return "已登录：同步时增量补齐 Saved Messages（打开 App 也会自动补齐一次）。"
 	}
 	switch a.tgStep.Get() {
@@ -600,6 +600,12 @@ func (a *app) telegramLoginStateText() string {
 	}
 	if a.tgCredsSaved.Get() {
 		return "api 凭据已保存。填手机号开始登录，验证码会发到你的 Telegram。"
+	}
+	if a.cfg.TelegramAPIID > 0 {
+		return "api_id 已保存，但读不到 api_hash（系统钥匙串中未找到或无法访问）；请重新填写 api_hash 并保存。"
+	}
+	if a.telegramLoggedIn() {
+		return "已登录会话存在，但 api_id/api_hash 不完整；请在下方补全并保存。"
 	}
 	return "先保存 api_id/api_hash，再用手机号登录。"
 }
@@ -672,7 +678,7 @@ func (a *app) settingsDialog(cx *core.Scope) core.Node {
 					txt(cx, "Telegram 账号", 13, core.FontWeightSemibold, colors.Text),
 					txtf(cx, func() string { return a.telegramLoginStateText() }, 12, core.FontWeightNormal, colors.Muted),
 					core.Show{
-						When: func() bool { return !a.tgAuthorized.Get() },
+						When: func() bool { return !a.telegramLoggedIn() || !a.tgCredsSaved.Get() },
 						Then: func(*core.Scope) core.Node {
 							return col(core.Style{Gap: 6},
 								ui.Input{

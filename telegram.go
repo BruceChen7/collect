@@ -19,6 +19,7 @@ import (
 
 	"collect/internal/model"
 	"collect/internal/sources"
+	"collect/internal/store"
 )
 
 const (
@@ -33,7 +34,6 @@ const (
 	tgOpLogin  = "login"
 	tgOpLogout = "logout"
 	tgOpSync   = "sync"
-	tgOpThumb  = "thumb"
 
 	telegramOpTimeout     = 10 * time.Minute
 	telegramThumbTimeout  = 60 * time.Second
@@ -50,6 +50,40 @@ type telegramLogin struct {
 
 func (a *app) telegramSessionPath() string {
 	return filepath.Join(a.cx.DataDir(), "telegram.session")
+}
+
+func telegramThumbPath(mediaDir string, msgID int) string {
+	return filepath.Join(mediaDir, "telegram-"+strconv.Itoa(msgID)+".jpg")
+}
+
+func cachedTelegramThumbPath(mediaDir string, it model.Item) string {
+	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
+		return ""
+	}
+	if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+		return ""
+	}
+	msgID, err := strconv.Atoi(it.ExternalID)
+	if err != nil || msgID <= 0 {
+		return ""
+	}
+	path := telegramThumbPath(mediaDir, msgID)
+	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
+		return path
+	}
+	return ""
+}
+
+func reconcileCachedTelegramThumbs(st *store.Store, mediaDir string) {
+	paths := map[string]string{}
+	for _, it := range st.Items() {
+		if path := cachedTelegramThumbPath(mediaDir, it); path != "" {
+			paths[it.Key()] = path
+		}
+	}
+	if len(paths) > 0 {
+		st.SetMediaLocalPaths(paths)
+	}
 }
 
 func (a *app) telegramSessionKey(create bool) ([]byte, error) {
@@ -133,9 +167,17 @@ func (a *app) refreshTelegramState() {
 			}
 			a.tgSessionSaved.Set(saved)
 			a.tgCredsSaved.Set(creds)
+			if saved {
+				a.tgAuthorized.Set(true)
+			}
 			a.tryAutoSyncTelegram()
+			a.startTelegramThumbPrefetch()
 		})
 	}()
+}
+
+func (a *app) telegramLoggedIn() bool {
+	return a.tgSessionSaved.Get() || a.tgAuthorized.Get()
 }
 
 func (a *app) tryAutoSyncTelegram() {
@@ -151,20 +193,39 @@ func (a *app) beginTelegramOp(kind string) (context.Context, bool) {
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
-	if kind == tgOpThumb {
-		ctx, cancel = context.WithTimeout(context.Background(), telegramThumbTimeout)
-	} else if kind == tgOpSync || kind == tgOpLogout {
+	if kind == tgOpSync || kind == tgOpLogout {
 		ctx, cancel = context.WithTimeout(context.Background(), telegramOpTimeout)
 	} else {
 		ctx, cancel = context.WithCancel(context.Background())
 	}
+	a.cancelTelegramThumb()
+	a.cancelTelegramPrefetch()
 	a.tgOpCancel = cancel
 	a.tgOpKind = kind
 	return ctx, true
 }
 
+func (a *app) cancelTelegramThumb() {
+	if a.tgThumbCancel != nil {
+		a.tgThumbCancel()
+		a.tgThumbCancel = nil
+	}
+	a.tgThumbBusy = false
+	a.tgThumbKey = ""
+	a.tgThumbSeq++
+}
+
+func (a *app) cancelTelegramPrefetch() {
+	if a.tgPrefetchCancel != nil {
+		a.tgPrefetchCancel()
+		a.tgPrefetchCancel = nil
+	}
+	a.tgPrefetchBusy = false
+	a.tgPrefetchSeq++
+}
+
 func (a *app) finishTelegramOp() {
-	if a.tgOpKind == tgOpSync || a.tgOpKind == tgOpThumb {
+	if a.tgOpKind == tgOpSync {
 		a.busyTelegram.Set(false)
 	}
 	a.tgOpCancel = nil
@@ -227,6 +288,7 @@ func (a *app) syncTelegramLive() bool {
 							a.setFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条，但同步游标未持久化：%v（下次同步会重新补齐）。", len(items), added, serr))
 							a.finishTelegramOp()
 							a.maybeDownloadSelectedThumb()
+							a.startTelegramThumbPrefetch()
 						})
 						return
 					}
@@ -235,6 +297,7 @@ func (a *app) syncTelegramLive() bool {
 						a.cfg.TelegramSyncSeeded = true
 						a.finishTelegramOp()
 						a.maybeDownloadSelectedThumb()
+						a.startTelegramThumbPrefetch()
 					})
 				}()
 				return
@@ -255,6 +318,9 @@ func (a *app) syncTelegramLive() bool {
 			}
 			a.finishTelegramOp()
 			a.maybeDownloadSelectedThumb()
+			if len(items) > 0 {
+				a.startTelegramThumbPrefetch()
+			}
 		})
 	}()
 	return true
@@ -445,6 +511,8 @@ func (a *app) startTelegramLogin() {
 				a.setFeedback("Telegram 登录成功。点「同步」或下次打开时将增量补齐 Saved Messages。")
 			}
 			a.finishTelegramOp()
+			a.maybeDownloadSelectedThumb()
+			a.startTelegramThumbPrefetch()
 		})
 	}()
 }
@@ -548,6 +616,23 @@ func (a *app) executePendingLogout() {
 	}()
 }
 
+var telegramLogoutServer func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage) error = telegramLiveLogout
+
+func telegramLiveLogout(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage) error {
+	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+	return client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return nil
+		}
+		_, err = client.API().AuthLogOut(ctx)
+		return err
+	})
+}
+
 func (a *app) runTelegramLogout(ctx context.Context, apiID int, sessionPath string) {
 	cx := a.cx
 	func() {
@@ -558,22 +643,8 @@ func (a *app) runTelegramLogout(ctx context.Context, apiID int, sessionPath stri
 			storage, serr := a.telegramStorageAt(sessionPath, false)
 			if serr != nil {
 				serverErr = serr
-			} else {
-				client := telegram.NewClient(apiID, hash, telegram.Options{SessionStorage: storage, NoUpdates: true})
-				runErr := client.Run(ctx, func(ctx context.Context) error {
-					st, err := client.Auth().Status(ctx)
-					if err != nil {
-						return err
-					}
-					if !st.Authorized {
-						return nil
-					}
-					_, err = client.API().AuthLogOut(ctx)
-					return err
-				})
-				if runErr != nil {
-					serverErr = runErr
-				}
+			} else if runErr := telegramLogoutServer(ctx, apiID, hash, storage); runErr != nil {
+				serverErr = runErr
 			}
 		}
 		if serverErr != nil {
@@ -667,29 +738,40 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 	if it.Kind != model.KindImage && it.Kind != model.KindVideo {
 		return
 	}
-	if a.tgThumbBusy || a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
 		return
 	}
 	if !sources.TelegramSessionFileExists(a.telegramSessionPath()) {
 		return
 	}
-	ctx, ok := a.beginTelegramOp(tgOpThumb)
-	if !ok {
+	key := it.Key()
+	if a.tgThumbBusy && a.tgThumbKey == key {
 		return
 	}
-	a.busyTelegram.Set(true)
+	a.cancelTelegramThumb()
+	a.cancelTelegramPrefetch()
+	a.tgThumbSeq++
+	seq := a.tgThumbSeq
+	ctx, cancel := context.WithTimeout(context.Background(), telegramThumbTimeout)
+	a.tgThumbCancel = cancel
 	a.tgThumbBusy = true
+	a.tgThumbKey = key
 	cx := a.cx
 	apiID := a.cfg.TelegramAPIID
-	key := it.Key()
 	extID := it.ExternalID
 	go func() {
 		path, err := a.downloadTelegramThumbnail(ctx, apiID, extID)
 		cx.Post(func() {
+			if seq != a.tgThumbSeq {
+				return
+			}
+			cancel()
 			a.tgThumbBusy = false
-			a.finishTelegramOp()
+			a.tgThumbKey = ""
+			a.tgThumbCancel = nil
 			if err != nil {
 				if errors.Is(err, errTelegramNotLoggedIn) {
+					a.tgStateSeq++
 					a.tgSessionSaved.Set(false)
 					a.tgAuthorized.Set(false)
 					a.tgStep.Set(tgStepIdle)
@@ -698,6 +780,180 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 				a.refresh()
 			}
 			a.tryAutoSyncTelegram()
+			a.startTelegramThumbPrefetch()
+		})
+	}()
+}
+
+func (a *app) thumbPrefetchCandidates() []model.Item {
+	var out []model.Item
+	for _, it := range a.st.Items() {
+		if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
+			continue
+		}
+		if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+			continue
+		}
+		if id, err := strconv.Atoi(it.ExternalID); err != nil || id <= 0 {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+var telegramThumbFetchMany func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) = telegramLiveThumbFetchMany
+
+func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
+	out := map[int][]byte{}
+	if len(msgIDs) == 0 {
+		return out, nil
+	}
+	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+	runErr := client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return errTelegramNotLoggedIn
+		}
+		for start := 0; start < len(msgIDs); start += 25 {
+			end := min(start+25, len(msgIDs))
+			chunk := msgIDs[start:end]
+			input := make([]tg.InputMessageClass, 0, len(chunk))
+			for _, id := range chunk {
+				input = append(input, &tg.InputMessageID{ID: id})
+			}
+			resp, err := client.API().MessagesGetMessages(ctx, input)
+			if err != nil {
+				return err
+			}
+			msgs, _, _ := telegramHistoryMessages(resp)
+			byID := make(map[int]*tg.Message, len(msgs))
+			for _, m := range msgs {
+				if m != nil {
+					byID[m.ID] = m
+				}
+			}
+			for _, id := range chunk {
+				m := byID[id]
+				if m == nil {
+					continue
+				}
+				loc, ok := sources.TelegramThumbLocation(m)
+				if !ok {
+					continue
+				}
+				w := &limitedThumbWriter{limit: telegramThumbMaxBytes}
+				if _, err := client.Download(loc).Stream(ctx, w); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					continue
+				}
+				if w.buf.Len() > 0 {
+					out[id] = append([]byte(nil), w.buf.Bytes()...)
+				}
+			}
+		}
+		return nil
+	})
+	return out, runErr
+}
+
+func (a *app) startTelegramThumbPrefetch() {
+	if a.tgPrefetchBusy || a.tgThumbBusy || a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		return
+	}
+	if !a.telegramLoggedIn() || !sources.TelegramSessionFileExists(a.telegramSessionPath()) {
+		return
+	}
+	candidates := a.thumbPrefetchCandidates()
+	if len(candidates) == 0 {
+		return
+	}
+	a.tgPrefetchSeq++
+	seq := a.tgPrefetchSeq
+	ctx, cancel := context.WithCancel(a.cx.Context())
+	a.tgPrefetchCancel = cancel
+	a.tgPrefetchBusy = true
+	cx := a.cx
+	apiID := a.cfg.TelegramAPIID
+	sessionPath := a.telegramSessionPath()
+	mediaDir := filepath.Join(a.cx.DataDir(), "media")
+	go func() {
+		var runErr error
+		hash, herr := a.telegramHash()
+		if herr != nil {
+			runErr = herr
+		} else if storage, serr := a.telegramStorageAt(sessionPath, false); serr != nil {
+			runErr = serr
+		} else {
+			const batchSize = 50
+			for start := 0; start < len(candidates); start += batchSize {
+				if ctx.Err() != nil {
+					return
+				}
+				end := min(start+batchSize, len(candidates))
+				chunk := candidates[start:end]
+				ids := make([]int, 0, len(chunk))
+				keys := make(map[int]string, len(chunk))
+				for _, it := range chunk {
+					id, err := strconv.Atoi(it.ExternalID)
+					if err != nil || id <= 0 {
+						continue
+					}
+					ids = append(ids, id)
+					keys[id] = it.Key()
+				}
+				data, err := telegramThumbFetchMany(ctx, apiID, hash, storage, ids)
+				if len(data) > 0 {
+					batchPaths := map[string]string{}
+					if mkerr := os.MkdirAll(mediaDir, 0o700); mkerr == nil {
+						for id, bytes := range data {
+							if len(bytes) == 0 || len(bytes) > telegramThumbMaxBytes {
+								continue
+							}
+							path := telegramThumbPath(mediaDir, id)
+							if werr := os.WriteFile(path, bytes, 0o600); werr != nil {
+								continue
+							}
+							if key, ok := keys[id]; ok {
+								batchPaths[key] = path
+							}
+						}
+					}
+					if len(batchPaths) > 0 {
+						cx.Post(func() {
+							if seq != a.tgPrefetchSeq {
+								return
+							}
+							if a.st.SetMediaLocalPaths(batchPaths) > 0 {
+								a.refresh()
+							}
+						})
+					}
+				}
+				if err != nil {
+					runErr = err
+					break
+				}
+			}
+		}
+		cx.Post(func() {
+			if seq != a.tgPrefetchSeq {
+				return
+			}
+			cancel()
+			a.tgPrefetchBusy = false
+			a.tgPrefetchCancel = nil
+			if errors.Is(runErr, errTelegramNotLoggedIn) {
+				a.tgStateSeq++
+				a.tgSessionSaved.Set(false)
+				a.tgAuthorized.Set(false)
+				a.tgStep.Set(tgStepIdle)
+			}
 		})
 	}()
 }
@@ -792,7 +1048,7 @@ func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, external
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "telegram-"+strconv.Itoa(msgID)+".jpg")
+	path := telegramThumbPath(dir, msgID)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
 	}

@@ -70,9 +70,17 @@ func (a *app) sidebarView(cx *core.Scope) core.Node {
 			ui.Button{Text: "同步 RSS（本地轮询）", Variant: ui.ButtonSecondary, Icon: lucide.RefreshCw, TestID: "syncRSSBtn",
 				Busy: func() bool { return a.busyRSS.Get() }, BusyLabel: "正在轮询 RSS",
 				OnPress: func() { a.syncRSS(false) }, Style: core.Style{Width: core.Pct(100)}},
-			ui.Button{Text: "导入 Telegram 导出", Variant: ui.ButtonSecondary, Icon: lucide.Send, TestID: "syncTelegramBtn",
+			ui.Button{
+				TextFunc: func() string {
+					if a.telegramLoggedIn() {
+						return "同步 Telegram"
+					}
+					return "导入 Telegram 导出"
+				},
+				Variant: ui.ButtonSecondary, Icon: lucide.Send, TestID: "syncTelegramBtn",
 				Busy: func() bool { return a.busyTelegram.Get() }, BusyLabel: "正在同步 Telegram",
-				OnPress: a.syncTelegram, Style: core.Style{Width: core.Pct(100)}},
+				OnPress: a.syncTelegram, Style: core.Style{Width: core.Pct(100)},
+			},
 			core.View{Style: core.Style{Height: core.Pt(8)}},
 			ui.Button{Text: "设置", Variant: ui.ButtonSecondary, Icon: lucide.Settings, TestID: "settingsButton",
 				OnPress: a.openSettings, Style: core.Style{Width: core.Pct(100)}},

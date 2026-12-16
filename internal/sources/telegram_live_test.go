@@ -368,8 +368,8 @@ func TestMapTelegramMessageProgressivePhotoSize(t *testing.T) {
 	if !ok || it.Kind != model.KindImage {
 		t.Fatalf("progressive photo = %+v ok=%v", it, ok)
 	}
-	if len(it.Media) != 1 || it.Media[0].Width != 800 || it.Media[0].Height != 0 {
-		t.Fatalf("media = %+v, want width 800 height 0", it.Media)
+	if len(it.Media) != 1 || it.Media[0].Width != 320 || it.Media[0].Height != 999 {
+		t.Fatalf("media = %+v, want width 320 height 999", it.Media)
 	}
 }
 
@@ -442,11 +442,11 @@ func TestLargestPhotoSizeMixedScores(t *testing.T) {
 		&tg.PhotoSize{W: 90, H: 90},
 		&tg.PhotoSizeProgressive{W: 800, H: 9999},
 	})
-	if w != 800 || h != 0 {
-		t.Fatalf("progressive wins: %dx%d, want 800x0", w, h)
+	if w != 800 || h != 9999 {
+		t.Fatalf("progressive wins: %dx%d, want 800x9999", w, h)
 	}
 	w, h = largestPhotoSize([]tg.PhotoSizeClass{
-		&tg.PhotoSizeProgressive{W: 800, H: 9999},
+		&tg.PhotoSizeProgressive{W: 800, H: 10},
 		&tg.PhotoSize{W: 1280, H: 960},
 	})
 	if w != 1280 || h != 960 {

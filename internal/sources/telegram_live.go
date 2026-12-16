@@ -306,8 +306,8 @@ func largestPhotoSize(sizes []tg.PhotoSizeClass) (int, int) {
 				bestW, bestH, bestScore = ps.W, ps.H, score
 			}
 		case *tg.PhotoSizeProgressive:
-			if score := ps.W * ps.W; score > bestScore {
-				bestW, bestH, bestScore = ps.W, 0, score
+			if score := ps.W * ps.H; score > bestScore {
+				bestW, bestH, bestScore = ps.W, ps.H, score
 			}
 		}
 	}

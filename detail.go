@@ -107,28 +107,78 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 	}
 }
 
+func inlinePreview(it model.Item) (src string, video bool, ok bool) {
+	if len(it.Media) == 0 {
+		return "", false, false
+	}
+	m := it.Media[0]
+	if m.LocalPath != "" {
+		return (&url.URL{Scheme: "file", Path: filepath.ToSlash(m.LocalPath)}).String(), false, true
+	}
+	if !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
+		return "", false, false
+	}
+	return m.URL, strings.HasPrefix(m.MIME, "video/"), true
+}
+
+func mediaMetaLabel(it model.Item) string {
+	if len(it.Media) == 0 {
+		return kindLabel(it.Kind)
+	}
+	m := it.Media[0]
+	s := kindLabel(it.Kind)
+	if m.MIME != "" {
+		s += " · " + m.MIME
+	}
+	if m.Width > 0 && m.Height > 0 {
+		s += fmt.Sprintf(" · %d×%d", m.Width, m.Height)
+	}
+	return s
+}
+
+func mediaSummaryHint(it model.Item) string {
+	if _, _, ok := inlinePreview(it); ok {
+		return "上方为内联预览（Telegram 缩略图自动下载，原图按需）。"
+	}
+	if it.Source == model.SourceTelegram && (it.Kind == model.KindImage || it.Kind == model.KindVideo) {
+		return "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。"
+	}
+	return "该媒体暂无内联预览。"
+}
+
+func detailParagraphs(title, rawURL, body string) []string {
+	parts := strings.Split(body, "\n\n")
+	out := make([]string, 0, len(parts))
+	title = strings.TrimSpace(title)
+	rawURL = strings.TrimSpace(rawURL)
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || p == title || (rawURL != "" && p == rawURL) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func (a *app) mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
 	return core.Dynamic(func(*core.Scope) core.Node {
 		it := sel()
-		if it == nil || len(it.Media) == 0 {
+		if it == nil {
 			return nil
 		}
-		m := it.Media[0]
-		if m.LocalPath == "" && !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
+		src, video, ok := inlinePreview(*it)
+		if !ok {
 			return nil
 		}
-		src := m.URL
-		if m.LocalPath != "" {
-			src = (&url.URL{Scheme: "file", Path: filepath.ToSlash(m.LocalPath)}).String()
-		}
-		if m.LocalPath == "" && strings.HasPrefix(m.MIME, "video/") && (strings.HasPrefix(m.URL, "http://") || strings.HasPrefix(m.URL, "https://")) {
+		if video {
 			return core.Video{
 				Source: src, TestID: "itemVideo",
 				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240)},
 			}
 		}
 		var ratio float32
-		if m.Width > 0 && m.Height > 0 {
+		if m := it.Media[0]; m.Width > 0 && m.Height > 0 {
 			ratio = float32(m.Width) / float32(m.Height)
 		}
 		return ui.Image{
@@ -146,14 +196,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 		if it == nil || strings.TrimSpace(it.Body) == "" {
 			return nil
 		}
-		parts := strings.Split(it.Body, "\n\n")
-		out := parts[:0]
-		for _, p := range parts {
-			if p = strings.TrimSpace(p); p != "" {
-				out = append(out, p)
-			}
-		}
-		return out
+		return detailParagraphs(it.Title, it.URL, it.Body)
 	}
 
 	return col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14},
@@ -257,17 +300,15 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 								if it == nil || len(it.Media) == 0 {
 									return ""
 								}
-								m := it.Media[0]
-								s := kindLabel(it.Kind)
-								if m.MIME != "" {
-									s += " · " + m.MIME
-								}
-								if m.Width > 0 {
-									s += fmt.Sprintf(" · %d×%d", m.Width, m.Height)
-								}
-								return s
+								return mediaMetaLabel(*it)
 							}, 13, core.FontWeightSemibold, colors.Text),
-							txt(cx, "上方为内联预览（Telegram 缩略图自动下载，原图按需）。", 12, core.FontWeightNormal, colors.Muted),
+							txtf(cx, func() string {
+								it := sel()
+								if it == nil || len(it.Media) == 0 {
+									return ""
+								}
+								return mediaSummaryHint(*it)
+							}, 12, core.FontWeightNormal, colors.Muted),
 						),
 					},
 				}
@@ -279,7 +320,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			When: func() bool { it := sel(); return it != nil && it.URL != "" },
 			Then: func(*core.Scope) core.Node {
 				return core.View{
-					TestID: "originalLinkCard",
+					TestID:  "originalLinkCard",
 					OnPress: func(core.PressEvent) { a.openOriginal() },
 					StyleFunc: func() core.Style {
 						return core.Style{
@@ -304,7 +345,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 									if it == nil || it.Domain() == "" {
 										return "?"
 									}
-									return strings.ToUpper(it.Domain()[:1])
+									return domainInitial(it.Domain())
 								}, 14, core.FontWeightBold, colors.Muted),
 							},
 						},

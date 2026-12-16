@@ -66,6 +66,12 @@ type app struct {
 	tgLogin          *telegramLogin
 	tgAutoSynced     bool
 	tgThumbBusy      bool
+	tgThumbKey       string
+	tgThumbCancel    context.CancelFunc
+	tgThumbSeq       int
+	tgPrefetchCancel context.CancelFunc
+	tgPrefetchSeq    int
+	tgPrefetchBusy   bool
 	rssLastSync      time.Time
 	rssIntervalDraft *core.Signal[string]
 	busyRaindrop     *core.Signal[bool]
@@ -94,6 +100,7 @@ func Root(cx *core.Scope) core.Node {
 	if len(st.Items()) == 0 {
 		st.Upsert(demoItems())
 	}
+	reconcileCachedTelegramThumbs(st, filepath.Join(cx.DataDir(), "media"))
 
 	cfg, loadErr := loadSettings(filepath.Join(cx.DataDir(), "settings.json"))
 	needsFeedSeed := !cfg.FeedsSeeded
@@ -571,7 +578,7 @@ func (a *app) syncRSS(auto bool) {
 }
 
 func (a *app) syncTelegram() {
-	if a.tgSessionSaved.Get() {
+	if a.telegramLoggedIn() {
 		a.syncTelegramLive()
 		return
 	}

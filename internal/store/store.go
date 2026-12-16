@@ -132,6 +132,29 @@ func (s *Store) SetMediaLocalPath(key, localPath string) bool {
 	return true
 }
 
+// SetMediaLocalPaths records downloaded first-media local paths for existing
+// media items that do not have one yet, saving once. Returns how many changed.
+func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := 0
+	for key, localPath := range paths {
+		if localPath == "" {
+			continue
+		}
+		pos, ok := s.index[key]
+		if !ok || len(s.items[pos].Media) == 0 || s.items[pos].Media[0].LocalPath != "" {
+			continue
+		}
+		s.items[pos].Media[0].LocalPath = localPath
+		changed++
+	}
+	if changed > 0 {
+		_ = s.saveLocked()
+	}
+	return changed
+}
+
 // MarkRead clears the unread flag; opening an item counts as reading it.
 func (s *Store) MarkRead(key string) {
 	s.mu.Lock()
