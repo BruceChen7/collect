@@ -25,9 +25,9 @@ mise exec -- nsgo build -target macos_arm64,android_arm64
 
 ## 在线升级
 
-更新走 NSGo 内置 `updater` 的 direct 通道：macOS 由 Sparkle 检查、验签、安装并重启（默认应用菜单带 `Check for Updates…`）；Android 由 NSGo 下载、校验 SHA-256 与 Ed25519 签名后交给系统安装器确认。`nsgo.yaml` 配置了 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥、`automatic: true`、`interval: 24h`），feed 默认是 `https://github.com/BruceChen7/collect/releases/latest/download/`；GitHub 访问不稳定时可把 `updates.feed` 切到同结构的 HTTPS 镜像，无需改 app。私钥只放 CI Secret `NSGO_UPDATES_KEY`，不提交到仓库。设置页「更新」分区展示当前版本、检查更新、自动检查开关、可用版本说明与下载/安装状态；开发版本或分发渠道安装只展示原因，不发起更新。
+更新走 NSGo 内置 `updater` 的 direct 通道：macOS 由 Sparkle 检查、验签、安装并重启（默认应用菜单带 `Check for Updates…`）；Android 由 NSGo 下载、校验 SHA-256 与 Ed25519 签名后交给系统安装器确认。`nsgo.yaml` 配置了 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥、`automatic: true`、`interval: 24h`），feed 默认是 `https://github.com/BruceChen7/collect/releases/latest/download/`；GitHub 访问不稳定时可把 `updates.feed` 切到同结构的 HTTPS 镜像，无需改 app。私钥只存本地 gitignored `.pi/secrets/nsgo-updates-key` 或环境变量 `NSGO_UPDATES_KEY`，不提交到仓库。设置页「更新」分区展示当前版本、检查更新、自动检查开关、可用版本说明与下载/安装状态；开发版本或分发渠道安装只展示原因，不发起更新。
 
-发布流程：更新 `nsgo.yaml` 的 `version`（严格递增），在 `docs/releases/vX.Y.Z.md` 写版本说明；合并后打 tag `vX.Y.Z` 并 push。`.github/workflows/release.yml` 目前只构建并发布 `android_arm64`（节省 CI 额度）：校验 tag 与 `nsgo.yaml` 版本一致、跑 `nsgo check` 与 `nsgo test`、用 `NSGO_UPDATES_KEY` 签 appcast、用 Android release keystore 签 APK、调用 `scripts/verify-release.sh <version> android_arm64` 校验 appcast 与安装包（版本、长度、SHA-256、Ed25519 签名），最后创建非 prerelease 的 GitHub Release。workflow 不构建 macOS 包；需要 macOS 在线升级时在本地 `NSGO_UPDATES_KEY=... mise exec -- nsgo build -target macos_arm64 -release-notes docs/releases/vX.Y.Z.md` 后把 `appcast-macos_arm64.xml` 与 DMG 手动补进同一 Release（缺 macOS appcast 时 `releases/latest/download/appcast-macos_arm64.xml` 返回 404）。发布前必须在仓库 Secrets 配好 `NSGO_UPDATES_KEY`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_PASSWORD`（Android release keystore 与密码/别名已生成并保存在本地 gitignored `.pi/secrets/`（0600），并已写入对应 GitHub secrets）。CI 不再需要 Apple 签名/公证 secrets；本机做 macOS 签名与公证时再按 NSGo 的 `sign` / `NSGO_NOTARY_*` 配置，不写入仓库。
+发布流程：更新 `nsgo.yaml` 的 `version`（严格递增），在 `docs/releases/vX.Y.Z.md` 写版本说明；合入 master 后在 master 上执行 `make release`。该目标读取 `nsgo.yaml` 的版本与 `docs/releases/vX.Y.Z.md`，用本地 `.pi/secrets/`（或环境变量）的 `NSGO_UPDATES_KEY` 与 Android release keystore/alias/密码签名构建 `android_arm64`，调用 `scripts/verify-release.sh` 校验 appcast 与安装包（版本、长度、SHA-256、Ed25519 签名），创建并推送 tag `vX.Y.Z`，再创建非 prerelease 的 GitHub Release 上传 `dist/releases/*.*`。默认不构建 macOS 包；需要 macOS 在线升级时用 `make release RELEASE_TARGET=macos_arm64,android_arm64`（本机 ad-hoc 签名，无 Apple 公证），否则 `releases/latest/download/appcast-macos_arm64.xml` 返回 404。本地凭据默认放 gitignored `.pi/secrets/`（0600）：`nsgo-updates-key`、`android-release.p12`、`android-key-alias.txt`、`android-keystore-password.txt`、`android-key-password.txt`，可用 `SECRETS_DIR` 或对应环境变量覆盖。不再使用 GitHub Actions/CI。
 
 本地验证构建（需要 `NSGO_UPDATES_KEY` 环境变量）：
 
@@ -36,7 +36,7 @@ NSGO_UPDATES_KEY=... mise exec -- nsgo build -target macos_arm64,android_arm64 -
 mise exec -- scripts/verify-release.sh X.Y.Z
 ```
 
-首次带在线升级的版本需要用户手动安装一次；之后由 updater 自动升级。坏版本处理：先把对应 GitHub Release 标为 prerelease（或移除其 appcast 资产）让 `releases/latest` 回退到上一稳定版，再发布更高版本 hotfix；不要复用或移动已发布版本号。每次稳定发布必须同时包含 `appcast-macos_arm64.xml` 与 `appcast-android_arm64.xml`，任一缺失会让对应平台 feed 404。
+首次带在线升级的版本需要用户手动安装一次；之后由 updater 自动升级。坏版本处理：先把对应 GitHub Release 标为 prerelease（或移除其 appcast 资产）让 `releases/latest` 回退到上一稳定版，再发布更高版本 hotfix；不要复用或移动已发布版本号。当前默认只发布 Android，macOS feed 会返回 404；需要 macOS 在线升级时必须把 `appcast-macos_arm64.xml` 与 DMG 一起上传到同一 Release。
 
 ## 架构
 
@@ -71,7 +71,7 @@ internal/ui                      界面领域包（ui 组件 + 主题 token）
   settings/                      设置 Dialog（来源面板 + 更新分区）
 ```
 
-发布相关：`.github/workflows/release.yml` 负责签名构建、校验与发布 GitHub Release；`scripts/verify-release.sh`（`scripts/verifyrelease/`）离线校验 appcast 版本、长度、SHA-256 与 Ed25519 签名；`docs/releases/vX.Y.Z.md` 作为版本说明进入 appcast。
+发布相关：`make release`（Makefile）负责本地签名构建、校验与发布 GitHub Release；`scripts/verify-release.sh`（`scripts/verifyrelease/`）离线校验 appcast 版本、长度、SHA-256 与 Ed25519 签名；`docs/releases/vX.Y.Z.md` 作为版本说明进入 appcast。
 
 设计依据：原型 `.pi/html`（scratch 区，借鉴 Folo / NetNewsWire / Capy Reader / Miniflux·Omnivore / NSGo Gallery 版式）、NSH/NSGo 设计规范（token、状态可见、桌面键盘优先、移动触控优先）。动效口径见 `DESIGN.md`。
 

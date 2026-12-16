@@ -247,6 +247,16 @@ func Root(cx *core.Scope) core.Node {
 	cx.OnKey("mod+k", func() {
 		a.searchRef.Focus()
 	})
+	canLeaveDetail := func() bool {
+		return a.compact.Get() && a.detailOpen.Get() && a.selected.Get() != nil
+	}
+	cx.OnBackPressWith(func() bool {
+		if !canLeaveDetail() {
+			return false
+		}
+		a.detailOpen.Set(false)
+		return true
+	}, core.BackOptions{Takes: canLeaveDetail})
 
 	a.refreshTokenState()
 	a.refreshTelegramState()

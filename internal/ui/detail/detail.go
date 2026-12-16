@@ -9,6 +9,7 @@ import (
 
 	"collect/internal/model"
 	"collect/internal/ui/kit"
+	uikit "collect/internal/ui/theme"
 )
 
 type Props struct {
@@ -25,62 +26,94 @@ func View(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := p.Selected
 
-	toolbar := []core.Node{}
-	if p.Compact {
-		toolbar = append(toolbar, ui.Button{
-			Text: "返回", Variant: ui.ButtonGhost, Icon: lucide.ChevronLeft,
-			OnPress: p.OnBack,
-		})
-	}
-	toolbar = append(toolbar,
-		ui.Button{
+	openOriginal := func() core.Node {
+		return ui.Button{
 			Text:     "打开原文",
 			Variant:  ui.ButtonPrimary,
 			Icon:     lucide.ExternalLink,
 			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
 			OnPress:  p.OnOpenOriginal,
 			TestID:   "openOriginal",
-		},
-		ui.Button{
-			Variant: ui.ButtonSecondary,
-			Icon:    lucide.Star,
-			TextFunc: func() string {
-				if it := sel(); it != nil && it.Starred {
-					return "已星标"
-				}
-				return "星标"
-			},
-			OnPress: p.OnToggleStar,
-			TestID:  "starToggle",
-			LabelFunc: func() string {
-				if it := sel(); it != nil && it.Starred {
-					return "取消星标"
-				}
-				return "星标"
-			},
-		},
-		ui.Button{
-			Variant: ui.ButtonSecondary,
-			Icon:    lucide.Archive,
-			TextFunc: func() string {
-				if it := sel(); it != nil && it.Archived() {
-					return "取消归档"
-				}
-				return "归档"
-			},
-			OnPress: p.OnToggleArchive,
-		},
-		core.View{Style: core.Style{FlexGrow: 1}},
-		ui.Button{
+		}
+	}
+	copyLink := func() core.Node {
+		return ui.Button{
 			Variant: ui.ButtonGhost, Icon: lucide.Copy,
 			Label:    "复制链接",
 			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
 			OnPress:  p.OnCopyLink,
-		},
-	)
+		}
+	}
+	starLabel := func() string {
+		if it := sel(); it != nil && it.Starred {
+			return "取消星标"
+		}
+		return "星标"
+	}
+	archiveLabel := func() string {
+		if it := sel(); it != nil && it.Archived() {
+			return "取消归档"
+		}
+		return "归档"
+	}
 
+	var toolbar []core.Node
+	if p.Compact {
+		toolbar = []core.Node{
+			ui.IconButton{Icon: lucide.ChevronLeft, Label: "返回", OnPress: p.OnBack},
+			openOriginal(),
+			core.View{Style: core.Style{FlexGrow: 1}},
+			ui.IconButton{
+				Icon: lucide.Star, LabelFunc: starLabel, TestID: "starToggle",
+				Selected: func() bool { it := sel(); return it != nil && it.Starred },
+				Tint: func() core.Color {
+					if it := sel(); it != nil && it.Starred {
+						return uikit.StarColor(cx)
+					}
+					return colors.Text()
+				},
+				OnPress: p.OnToggleStar,
+			},
+			ui.IconButton{
+				Icon: lucide.Archive, LabelFunc: archiveLabel, TestID: "archiveToggle",
+				Selected: func() bool { it := sel(); return it != nil && it.Archived() },
+				OnPress:  p.OnToggleArchive,
+			},
+			copyLink(),
+		}
+	} else {
+		toolbar = []core.Node{
+			openOriginal(),
+			ui.Button{
+				Variant: ui.ButtonSecondary,
+				Icon:    lucide.Star,
+				TextFunc: func() string {
+					if it := sel(); it != nil && it.Starred {
+						return "已星标"
+					}
+					return "星标"
+				},
+				OnPress:   p.OnToggleStar,
+				TestID:    "starToggle",
+				LabelFunc: starLabel,
+			},
+			ui.Button{
+				Variant:  ui.ButtonSecondary,
+				Icon:     lucide.Archive,
+				TextFunc: archiveLabel,
+				OnPress:  p.OnToggleArchive,
+			},
+			core.View{Style: core.Style{FlexGrow: 1}},
+			copyLink(),
+		}
+	}
+
+	rootStyle := kit.FillStyle
+	if p.Compact {
+		rootStyle.PaddingEnv = core.EnvAll(core.EnvSafeArea)
+	}
 	return core.View{
-		Style: kit.FillStyle,
+		Style: rootStyle,
 		StyleFunc: func() core.Style {
 			return core.Style{Background: cx.Palette().Background}
 		},
