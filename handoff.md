@@ -1,6 +1,6 @@
 # Handoff — Collect 未做事项与下一步
 
-> 写于 2026-12-16，基于 commit `02cabc5`（v1 骨架）。原型与调研原文在 `.pi/`（见 `.pi/context.md` 的索引）。先读本文再读 `README.md`、`DESIGN.md`。
+> 写于 2026-12-16，基于 commit `b7d9dd7`（v1 骨架；该提交曾因作者邮箱对齐本地配置而重写，旧哈希 `02cabc5` 已替换）。原型与调研原文在 `.pi/`（见 `.pi/context.md` 的索引）。先读本文再读 `README.md`、`DESIGN.md`。
 >
 > 注：`.pi/` 是本机本地上下文，已在 `.gitignore` 中排除、不入库；新克隆的机器上不会有这三个文件，本文的待办结论不依赖它们存在。
 
