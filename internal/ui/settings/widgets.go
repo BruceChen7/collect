@@ -159,6 +159,10 @@ func fieldLabel(cx *core.Scope, content string) core.Node {
 }
 
 func iconTile(cx *core.Scope, icon func() *core.SVG, size core.Points) core.Node {
+	return spinningIconTile(cx, icon, size, nil)
+}
+
+func spinningIconTile(cx *core.Scope, icon func() *core.SVG, size core.Points, spin func() bool) core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
 			c := ui.ColorsOf(cx)
@@ -171,7 +175,11 @@ func iconTile(cx *core.Scope, icon func() *core.SVG, size core.Points) core.Node
 		Children: []core.Node{core.Icon{
 			SVG: icon(),
 			StyleFunc: func() core.Style {
-				return core.Style{Width: core.Pt(size * 0.5), Height: core.Pt(size * 0.5), Color: ui.ColorsOf(cx).Muted()}
+				style := core.Style{Width: core.Pt(size * 0.5), Height: core.Pt(size * 0.5), Color: ui.ColorsOf(cx).Muted()}
+				if spin != nil && spin() && !ui.ReduceMotion(cx) {
+					style.Animation = core.KeyframeAnimation{Keyframes: core.KeyframesSpin}
+				}
+				return style
 			},
 		}},
 	}

@@ -48,6 +48,7 @@ type app struct {
 	rssIntervalMsg  *core.Signal[string]
 	updateAuto      *core.Signal[bool]
 	updateAutoReady bool
+	updateChecking  *core.Signal[bool]
 	tokenDraft      *core.Signal[string]
 	tokenState      *core.Signal[string]
 	secretSaved     *core.Signal[bool]
@@ -164,6 +165,7 @@ func Root(cx *core.Scope) core.Node {
 	a.rssFeedMsg = core.NewSignal(cx, "")
 	a.rssIntervalMsg = core.NewSignal(cx, "")
 	a.updateAuto = core.NewSignal(cx, true)
+	a.updateChecking = core.NewSignal(cx, false)
 	a.tokenDraft = core.NewSignal(cx, "")
 	a.tokenState = core.NewSignal(cx, tokenStateNone)
 	a.secretSaved = core.NewSignal(cx, false)
