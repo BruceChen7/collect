@@ -63,8 +63,10 @@ func (a *app) listProps() listui.Props {
 		SelectedKey: func() string { return a.sel.Get() },
 		SelectKey:   a.selectKey,
 		Status:      func() string { return a.status.Get() },
-		UnreadCount: func() int {
-			return a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() })
+		UnreadCount: func(source string) int {
+			return a.countWhere(func(it model.Item) bool {
+				return it.Unread && !it.Archived() && (source == "" || string(it.Source) == source)
+			})
 		},
 		BusyAll: func() bool {
 			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get()
