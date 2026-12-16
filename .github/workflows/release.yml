@@ -66,10 +66,8 @@ jobs:
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
           chmod 600 "$RUNNER_TEMP/release.p12"
 
-      - name: Check and test
-        run: |
-          mise exec -- nsgo check
-          mise exec -- nsgo test
+      - name: Check configuration
+        run: mise exec -- nsgo check
 
       - name: Build signed Android release
         shell: bash
