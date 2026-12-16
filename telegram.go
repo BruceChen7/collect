@@ -35,9 +35,9 @@ const (
 	tgOpSync   = "sync"
 	tgOpThumb  = "thumb"
 
-	telegramOpTimeout       = 10 * time.Minute
-	telegramThumbTimeout    = 60 * time.Second
-	telegramThumbMaxBytes   = 4 << 20
+	telegramOpTimeout     = 10 * time.Minute
+	telegramThumbTimeout  = 60 * time.Second
+	telegramThumbMaxBytes = 4 << 20
 )
 
 var errTelegramNotLoggedIn = errors.New("telegram: not logged in")

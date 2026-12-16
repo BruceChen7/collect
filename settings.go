@@ -38,13 +38,13 @@ type feedSettings struct {
 }
 
 type settings struct {
-	TelegramExportPath string         `json:"telegram_export_path"`
-	TelegramAPIID      int            `json:"telegram_api_id,omitempty"`
-	TelegramSyncCursor int            `json:"telegram_sync_cursor,omitempty"`
-	TelegramSyncSeeded bool           `json:"telegram_sync_seeded,omitempty"`
-	Feeds              []feedSettings `json:"feeds,omitempty"`
-	FeedsSeeded        bool           `json:"feeds_seeded,omitempty"`
-	RSSPollIntervalMinutes int `json:"rss_poll_interval_minutes,omitempty"`
+	TelegramExportPath     string         `json:"telegram_export_path"`
+	TelegramAPIID          int            `json:"telegram_api_id,omitempty"`
+	TelegramSyncCursor     int            `json:"telegram_sync_cursor,omitempty"`
+	TelegramSyncSeeded     bool           `json:"telegram_sync_seeded,omitempty"`
+	Feeds                  []feedSettings `json:"feeds,omitempty"`
+	FeedsSeeded            bool           `json:"feeds_seeded,omitempty"`
+	RSSPollIntervalMinutes int            `json:"rss_poll_interval_minutes,omitempty"`
 }
 
 func feedSettingsFromSource(f sources.Feed) feedSettings {

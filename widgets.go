@@ -50,9 +50,9 @@ func sourceTile(cx *core.Scope, s model.Source, size core.Points) core.View {
 			return core.Style{
 				Width: core.Pt(size), Height: core.Pt(size),
 				CornerRadius: size / 4,
-				AlignItems:     core.AlignCenter, JustifyContent: core.JustifyCenter,
-				FlexShrink:     core.NoShrink,
-				Background:     sourceColor(cx, s),
+				AlignItems:   core.AlignCenter, JustifyContent: core.JustifyCenter,
+				FlexShrink: core.NoShrink,
+				Background: sourceColor(cx, s),
 			}
 		},
 		Children: []core.Node{

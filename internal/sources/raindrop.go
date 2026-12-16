@@ -51,7 +51,7 @@ type raindropItem struct {
 }
 
 type raindropPage struct {
-	Result bool         `json:"result"`
+	Result bool           `json:"result"`
 	Items  []raindropItem `json:"items"`
 }
 

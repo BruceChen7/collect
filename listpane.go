@@ -180,7 +180,7 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 	return core.View{
 		Style: core.Style{
 			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
-			Width: core.Pct(100),
+			Width:   core.Pct(100),
 			Padding: core.Symmetric(10, 10), CornerRadius: 10,
 		},
 		StyleFunc: func() core.Style {
@@ -197,8 +197,8 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 					return core.Style{
 						Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
 						CornerRadius: 10,
-						AlignItems:     core.AlignCenter, JustifyContent: core.JustifyCenter,
-						Background:     sourceColor(cx, item().Source),
+						AlignItems:   core.AlignCenter, JustifyContent: core.JustifyCenter,
+						Background: sourceColor(cx, item().Source),
 					}
 				},
 				Children: []core.Node{

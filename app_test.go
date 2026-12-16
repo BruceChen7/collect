@@ -1611,13 +1611,13 @@ func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
 				{
 					Source: model.SourceRaindrop, ExternalID: "img-a", Kind: model.KindImage,
 					Title: "图片条目甲", Body: "a", URL: "https://example.com/a",
-					Media: []model.Media{{URL: "https://example.com/a.jpg", MIME: "image/jpeg", Width: 100, Height: 100}},
+					Media:  []model.Media{{URL: "https://example.com/a.jpg", MIME: "image/jpeg", Width: 100, Height: 100}},
 					Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 				},
 				{
 					Source: model.SourceRaindrop, ExternalID: "vid-b", Kind: model.KindVideo,
 					Title: "视频条目乙", Body: "b", URL: "https://example.com/b",
-					Media: []model.Media{{URL: "https://example.com/b.mp4", MIME: "video/mp4", Width: 640, Height: 360}},
+					Media:  []model.Media{{URL: "https://example.com/b.mp4", MIME: "video/mp4", Width: 640, Height: 360}},
 					Unread: true, SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
 				},
 			})

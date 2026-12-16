@@ -50,31 +50,31 @@ type app struct {
 	telegramPath *core.Signal[string]
 	tokenSeq     int
 
-	tgSessionSaved  *core.Signal[bool]
-	tgAuthorized    *core.Signal[bool]
-	tgCredsSaved    *core.Signal[bool]
-	tgStateSeq      int
-	tgOpCancel      context.CancelFunc
-	tgOpKind        string
-	tgPendingLogout bool
-	tgStep          *core.Signal[string]
-	tgPhoneDraft    *core.Signal[string]
-	tgCodeDraft     *core.Signal[string]
-	tgPassDraft     *core.Signal[string]
-	tgAPIIDDraft    *core.Signal[string]
-	tgAPIHashDraft  *core.Signal[string]
-	tgLogin         *telegramLogin
-	tgAutoSynced    bool
-	tgThumbBusy    bool
+	tgSessionSaved   *core.Signal[bool]
+	tgAuthorized     *core.Signal[bool]
+	tgCredsSaved     *core.Signal[bool]
+	tgStateSeq       int
+	tgOpCancel       context.CancelFunc
+	tgOpKind         string
+	tgPendingLogout  bool
+	tgStep           *core.Signal[string]
+	tgPhoneDraft     *core.Signal[string]
+	tgCodeDraft      *core.Signal[string]
+	tgPassDraft      *core.Signal[string]
+	tgAPIIDDraft     *core.Signal[string]
+	tgAPIHashDraft   *core.Signal[string]
+	tgLogin          *telegramLogin
+	tgAutoSynced     bool
+	tgThumbBusy      bool
 	rssLastSync      time.Time
 	rssIntervalDraft *core.Signal[string]
-	busyRaindrop   *core.Signal[bool]
-	busyRSS        *core.Signal[bool]
-	busyTelegram   *core.Signal[bool]
-	searchRef      *core.Ref
-	compact         *core.Memo[bool]
-	filtered        *core.Memo[[]model.Item]
-	selected        *core.Memo[*model.Item]
+	busyRaindrop     *core.Signal[bool]
+	busyRSS          *core.Signal[bool]
+	busyTelegram     *core.Signal[bool]
+	searchRef        *core.Ref
+	compact          *core.Memo[bool]
+	filtered         *core.Memo[[]model.Item]
+	selected         *core.Memo[*model.Item]
 
 	feedsSig      *core.Signal[[]feedSettings]
 	rssURLDraft   *core.Signal[string]

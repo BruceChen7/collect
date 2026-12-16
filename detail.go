@@ -34,25 +34,40 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 			TestID:   "openOriginal",
 		},
 		ui.Button{
-			Variant:     ui.ButtonSecondary,
-			Icon:        lucide.Star,
-			TextFunc:    func() string { if it := sel(); it != nil && it.Starred { return "已星标" }; return "星标" },
-			OnPress:     a.toggleStar,
-			TestID:      "starToggle",
-			LabelFunc:   func() string { if it := sel(); it != nil && it.Starred { return "取消星标" }; return "星标" },
+			Variant: ui.ButtonSecondary,
+			Icon:    lucide.Star,
+			TextFunc: func() string {
+				if it := sel(); it != nil && it.Starred {
+					return "已星标"
+				}
+				return "星标"
+			},
+			OnPress: a.toggleStar,
+			TestID:  "starToggle",
+			LabelFunc: func() string {
+				if it := sel(); it != nil && it.Starred {
+					return "取消星标"
+				}
+				return "星标"
+			},
 		},
 		ui.Button{
-			Variant:  ui.ButtonSecondary,
-			Icon:     lucide.Archive,
-			TextFunc: func() string { if it := sel(); it != nil && it.Archived() { return "取消归档" }; return "归档" },
-			OnPress:  a.toggleArchive,
+			Variant: ui.ButtonSecondary,
+			Icon:    lucide.Archive,
+			TextFunc: func() string {
+				if it := sel(); it != nil && it.Archived() {
+					return "取消归档"
+				}
+				return "归档"
+			},
+			OnPress: a.toggleArchive,
 		},
 		core.View{Style: core.Style{FlexGrow: 1}},
 		ui.Button{
 			Variant: ui.ButtonGhost, Icon: lucide.Copy,
-			Label:     "复制链接",
-			Disabled:  func() bool { it := sel(); return it == nil || it.URL == "" },
-			OnPress:   a.copySelectedLink,
+			Label:    "复制链接",
+			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
+			OnPress:  a.copySelectedLink,
 		},
 	)
 
@@ -159,7 +174,12 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 				return s
 			}, 13, core.FontWeightSemibold, colors.Text),
 			ui.Badge{
-				TextFunc: func() string { if it := sel(); it != nil { return kindLabel(it.Kind) }; return "" },
+				TextFunc: func() string {
+					if it := sel(); it != nil {
+						return kindLabel(it.Kind)
+					}
+					return ""
+				},
 			},
 			core.Show{
 				When: func() bool { it := sel(); return it != nil && it.Unread },
@@ -167,7 +187,12 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			},
 		),
 		core.Text{
-			ContentFunc: func() string { if it := sel(); it != nil { return it.Title }; return "" },
+			ContentFunc: func() string {
+				if it := sel(); it != nil {
+					return it.Title
+				}
+				return ""
+			},
 			StyleFunc: func() core.Style {
 				return core.Style{FontSize: 24, LineHeight: 32, FontWeight: core.FontWeightBold, Color: cx.Palette().Text}
 			},
@@ -191,7 +216,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 		core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 			return core.Text{
 				ContentFunc: func() string { return item() },
-				Selectable: core.SelectableOn,
+				Selectable:  core.SelectableOn,
 				StyleFunc: func() core.Style {
 					return core.Style{FontSize: 15, LineHeight: 24, Color: cx.Palette().Text}
 				},
@@ -282,8 +307,13 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 						},
 						col(core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)},
 							core.Text{
-								ContentFunc: func() string { if it := sel(); it != nil { return it.URL }; return "" },
-								MaxLines:    1,
+								ContentFunc: func() string {
+									if it := sel(); it != nil {
+										return it.URL
+									}
+									return ""
+								},
+								MaxLines: 1,
 								StyleFunc: func() core.Style {
 									return core.Style{FontSize: 13, Color: cx.Palette().Accent}
 								},
@@ -308,7 +338,13 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			Then: func(*core.Scope) core.Node {
 				return rowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
 					core.Each(
-						func() []string { it := sel(); if it == nil { return nil }; return it.Tags },
+						func() []string {
+							it := sel()
+							if it == nil {
+								return nil
+							}
+							return it.Tags
+						},
 						func(s string) string { return s },
 						func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 							return ui.Badge{TextFunc: func() string { return "#" + item() }}
@@ -321,10 +357,34 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 		}},
 		col(core.Style{Gap: 4},
-			a.provRow(cx, "来源", func() string { it := sel(); if it == nil { return "" }; return it.Source.Label() + " · " + it.Container }),
-			a.provRow(cx, "外部 ID", func() string { it := sel(); if it == nil { return "" }; return it.ExternalID }),
-			a.provRow(cx, "收藏时间（来源侧）", func() string { it := sel(); if it == nil { return "" }; return fmtFull(it.SavedAt) }),
-			a.provRow(cx, "同步时间（本机）", func() string { it := sel(); if it == nil { return "" }; return fmtFull(it.SyncedAt) }),
+			a.provRow(cx, "来源", func() string {
+				it := sel()
+				if it == nil {
+					return ""
+				}
+				return it.Source.Label() + " · " + it.Container
+			}),
+			a.provRow(cx, "外部 ID", func() string {
+				it := sel()
+				if it == nil {
+					return ""
+				}
+				return it.ExternalID
+			}),
+			a.provRow(cx, "收藏时间（来源侧）", func() string {
+				it := sel()
+				if it == nil {
+					return ""
+				}
+				return fmtFull(it.SavedAt)
+			}),
+			a.provRow(cx, "同步时间（本机）", func() string {
+				it := sel()
+				if it == nil {
+					return ""
+				}
+				return fmtFull(it.SyncedAt)
+			}),
 			a.provRow(cx, "本地状态", func() string {
 				it := sel()
 				if it == nil {
