@@ -1,4 +1,4 @@
-package sources
+package x
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"collect/internal/model"
+	source "collect/internal/sources/sourceutil"
 )
 
 type LinkPreview struct {
@@ -91,7 +92,7 @@ func ApplyXPreview(it model.Item, p LinkPreview) (model.Item, bool) {
 	}
 	if bare {
 		if p.Title != "" {
-			it.Title = trunc(p.Title, 120)
+			it.Title = source.Trunc(p.Title, 120)
 		}
 		if p.Body != "" {
 			it.Body = p.Body
@@ -251,7 +252,7 @@ func parseXSyndication(data []byte, handle, id string) (LinkPreview, error) {
 	}
 	title := author
 	if title == "" {
-		title = trunc(firstLine(text), 120)
+		title = source.Trunc(source.FirstLine(text), 120)
 	}
 	if title == "" {
 		title = canonical
@@ -435,7 +436,7 @@ func parseXOEmbed(data []byte, handle, id string) (LinkPreview, error) {
 	canonical := xCanonicalURL(authorHandle, id)
 	title := author
 	if title == "" {
-		title = trunc(firstLine(text), 120)
+		title = source.Trunc(source.FirstLine(text), 120)
 	}
 	if title == "" && text == "" {
 		return LinkPreview{}, fmt.Errorf("x: empty oembed result")

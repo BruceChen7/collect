@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gotd/td/telegram"
+	gotdtelegram "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
 
 	"collect/internal/model"
-	"collect/internal/sources"
+	telegramsrc "collect/internal/sources/telegram"
 	"collect/internal/store"
 )
 
@@ -111,7 +111,7 @@ func (a *app) telegramSessionKey(create bool) ([]byte, error) {
 	return key, nil
 }
 
-func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*sources.EncryptedSessionStorage, error) {
+func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*telegramsrc.EncryptedSessionStorage, error) {
 	key, err := a.telegramSessionKey(createKey)
 	if err != nil {
 		return nil, err
@@ -119,7 +119,7 @@ func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*sources.En
 	if len(key) == 0 {
 		return nil, errors.New("telegram session key missing")
 	}
-	return sources.NewEncryptedSessionStorage(sessionPath, key)
+	return telegramsrc.NewEncryptedSessionStorage(sessionPath, key)
 }
 
 func (a *app) telegramHash() (string, error) {
@@ -134,10 +134,10 @@ func (a *app) telegramHash() (string, error) {
 }
 
 func (a *app) telegramStateNow(apiID int, sessionPath string) (saved, creds bool) {
-	if sources.TelegramSessionFileExists(sessionPath) {
+	if telegramsrc.TelegramSessionFileExists(sessionPath) {
 		if v, ok, err := a.cx.Secrets().Get(secretTelegramSessionKey); err == nil && ok {
 			if decoded, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); derr == nil && len(decoded) == 32 {
-				if storage, serr := sources.NewEncryptedSessionStorage(sessionPath, decoded); serr == nil {
+				if storage, serr := telegramsrc.NewEncryptedSessionStorage(sessionPath, decoded); serr == nil {
 					if _, lerr := storage.LoadSession(context.Background()); lerr == nil {
 						saved = true
 					}
@@ -253,7 +253,7 @@ func (a *app) syncTelegramLive() bool {
 	cursor := cfgSnap.TelegramSyncCursor
 	sessionPath := a.telegramSessionPath()
 	if !cfgSnap.TelegramSyncSeeded {
-		seed := sources.TelegramWatermark(a.st.Items())
+		seed := telegramsrc.TelegramWatermark(a.st.Items())
 		if err := a.updateSettings(func(s *settings) {
 			s.TelegramSyncCursor = seed
 			s.TelegramSyncSeeded = true
@@ -330,7 +330,7 @@ func (a *app) syncTelegramLive() bool {
 	return true
 }
 
-var telegramLiveFetch func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) = telegramLiveCatchUp
+var telegramLiveFetch func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) = telegramLiveCatchUp
 
 func (a *app) fetchTelegramCatchUp(ctx context.Context, apiID int, sessionPath string, watermark int) ([]model.Item, int, error) {
 	if apiID <= 0 {
@@ -347,8 +347,8 @@ func (a *app) fetchTelegramCatchUp(ctx context.Context, apiID int, sessionPath s
 	return telegramLiveFetch(ctx, apiID, apiHash, storage, watermark)
 }
 
-func telegramLiveCatchUp(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
-	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+func telegramLiveCatchUp(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 	var items []model.Item
 	newCursor := watermark
 	runErr := client.Run(ctx, func(ctx context.Context) error {
@@ -360,18 +360,18 @@ func telegramLiveCatchUp(ctx context.Context, apiID int, apiHash string, storage
 			return errTelegramNotLoggedIn
 		}
 		api := client.API()
-		fetch := func(fctx context.Context, minID, offsetID, limit int) (sources.TelegramHistoryPage, error) {
+		fetch := func(fctx context.Context, minID, offsetID, limit int) (telegramsrc.TelegramHistoryPage, error) {
 			resp, err := api.MessagesGetHistory(fctx, &tg.MessagesGetHistoryRequest{
 				Peer: &tg.InputPeerSelf{}, MinID: minID, OffsetID: offsetID, Limit: limit,
 			})
 			if err != nil {
-				return sources.TelegramHistoryPage{}, err
+				return telegramsrc.TelegramHistoryPage{}, err
 			}
 			msgs, rawCount, pageMinID := telegramHistoryMessages(resp)
-			return sources.TelegramHistoryPage{Messages: msgs, RawCount: rawCount, MinID: pageMinID}, nil
+			return telegramsrc.TelegramHistoryPage{Messages: msgs, RawCount: rawCount, MinID: pageMinID}, nil
 		}
 		var cerr error
-		items, newCursor, cerr = sources.CatchUpTelegram(ctx, fetch, watermark, 100, time.Now(), nil)
+		items, newCursor, cerr = telegramsrc.CatchUpTelegram(ctx, fetch, watermark, 100, time.Now(), nil)
 		return cerr
 	})
 	if runErr != nil {
@@ -448,7 +448,7 @@ func (a *app) startTelegramLogin() {
 			})
 			return
 		}
-		client := telegram.NewClient(apiID, hash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+		client := gotdtelegram.NewClient(apiID, hash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 		runErr := client.Run(ctx, func(ctx context.Context) error {
 			sess := auth.NewSession(client.Auth(), phone, auth.SessionOptions{})
 			state, err := sess.Start(ctx)
@@ -620,10 +620,10 @@ func (a *app) executePendingLogout() {
 	}()
 }
 
-var telegramLogoutServer func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage) error = telegramLiveLogout
+var telegramLogoutServer func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage) error = telegramLiveLogout
 
-func telegramLiveLogout(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage) error {
-	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+func telegramLiveLogout(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage) error {
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 	return client.Run(ctx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
 		if err != nil {
@@ -752,7 +752,7 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
 		return
 	}
-	if !sources.TelegramSessionFileExists(a.telegramSessionPath()) {
+	if !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
 		return
 	}
 	key := it.Key()
@@ -810,14 +810,14 @@ func (a *app) thumbPrefetchCandidates() []model.Item {
 	return out
 }
 
-var telegramThumbFetchMany func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) = telegramLiveThumbFetchMany
+var telegramThumbFetchMany func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) = telegramLiveThumbFetchMany
 
-func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
+func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
 	out := map[int][]byte{}
 	if len(msgIDs) == 0 {
 		return out, nil
 	}
-	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 	runErr := client.Run(ctx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
 		if err != nil {
@@ -849,7 +849,7 @@ func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, 
 				if m == nil {
 					continue
 				}
-				loc, ok := sources.TelegramThumbLocation(m)
+				loc, ok := telegramsrc.TelegramThumbLocation(m)
 				if !ok {
 					continue
 				}
@@ -874,7 +874,7 @@ func (a *app) startTelegramThumbPrefetch() {
 	if a.tgPrefetchBusy || a.tgThumbBusy || a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
 		return
 	}
-	if !a.telegramLoggedIn() || !sources.TelegramSessionFileExists(a.telegramSessionPath()) {
+	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
 		return
 	}
 	candidates := a.thumbPrefetchCandidates()
@@ -966,7 +966,7 @@ func (a *app) startTelegramThumbPrefetch() {
 	}()
 }
 
-var telegramThumbFetch func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgID int) ([]byte, error) = telegramLiveThumbFetch
+var telegramThumbFetch func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) = telegramLiveThumbFetch
 
 type limitedThumbWriter struct {
 	buf   bytes.Buffer
@@ -980,8 +980,8 @@ func (w *limitedThumbWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-func telegramLiveThumbFetch(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgID int) ([]byte, error) {
-	client := telegram.NewClient(apiID, apiHash, telegram.Options{SessionStorage: storage, NoUpdates: true})
+func telegramLiveThumbFetch(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 	var data []byte
 	runErr := client.Run(ctx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
@@ -1006,7 +1006,7 @@ func telegramLiveThumbFetch(ctx context.Context, apiID int, apiHash string, stor
 		if found == nil {
 			return errors.New("telegram message not found")
 		}
-		loc, ok := sources.TelegramThumbLocation(found)
+		loc, ok := telegramsrc.TelegramThumbLocation(found)
 		if !ok {
 			return errors.New("telegram message has no downloadable thumbnail")
 		}

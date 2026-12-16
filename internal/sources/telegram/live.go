@@ -1,4 +1,4 @@
-package sources
+package telegram
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"github.com/gotd/td/tgerr"
 
 	"collect/internal/model"
+	source "collect/internal/sources/sourceutil"
 )
 
 type TelegramHistoryPage struct {
@@ -137,7 +138,7 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 	} else if kind == model.KindLink && linkText != "" {
 		title = linkText
 	} else {
-		title = firstLine(text)
+		title = source.FirstLine(text)
 	}
 	if title == "" {
 		title = link
@@ -163,7 +164,7 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 		Source:     model.SourceTelegram,
 		ExternalID: strconv.Itoa(msg.ID),
 		Kind:       kind,
-		Title:      trunc(title, 120),
+		Title:      source.Trunc(title, 120),
 		Body:       body,
 		URL:        link,
 		Author:     author,

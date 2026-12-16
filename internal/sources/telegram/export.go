@@ -1,4 +1,4 @@
-package sources
+package telegram
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"collect/internal/model"
+	source "collect/internal/sources/sourceutil"
 )
 
 // TelegramImport reads a Saved Messages export (tdl or Telegram Desktop
@@ -96,12 +97,12 @@ func telegramMessage(m map[string]any, raw json.RawMessage, now time.Time) (mode
 		title = linkText
 	}
 	if title == "" {
-		title = firstLine(text)
+		title = source.FirstLine(text)
 	}
 	if title == "" {
 		title = link
 	}
-	savedAt := parseTime(firstString(m, "date", "date_unixtime"))
+	savedAt := source.ParseTime(firstString(m, "date", "date_unixtime"))
 	if u, ok := m["date_unix"].(float64); ok && savedAt.IsZero() {
 		savedAt = time.Unix(int64(u), 0)
 	}
@@ -110,7 +111,7 @@ func telegramMessage(m map[string]any, raw json.RawMessage, now time.Time) (mode
 		Source:     model.SourceTelegram,
 		ExternalID: id,
 		Kind:       kind,
-		Title:      trunc(title, 120),
+		Title:      source.Trunc(title, 120),
 		Body:       text,
 		URL:        link,
 		Author:     author,
@@ -257,21 +258,6 @@ func firstString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
-}
-
-func trunc(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
 }
 
 func hashString(s string) uint64 {

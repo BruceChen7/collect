@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -17,12 +17,16 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
+	_ "github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"collect/internal/model"
-	"collect/internal/sources"
+	"collect/internal/sources/rss"
+	telegramsrc "collect/internal/sources/telegram"
+	xsource "collect/internal/sources/x"
 	"collect/internal/store"
+	"collect/internal/ui/kit"
 )
 
 // TestMain gives the platform the main thread under nsgo test -target.
@@ -703,7 +707,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 	var watermarks []int
 	calls := 0
 	orig := telegramLiveFetch
-	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -753,7 +757,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 		return app.Exists("text:Telegram api 凭据已保存（api_hash 在系统钥匙串中）。")
 	})
 
-	storage, err := sources.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key)
+	storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -806,7 +810,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	orig := telegramLiveFetch
-	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -822,7 +826,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 	root := func(cx *core.Scope) core.Node {
 		dataDir = cx.DataDir()
 		_ = os.MkdirAll(filepath.Join(dataDir, "settings.json"), 0o755)
-		if storage, err := sources.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
+		if storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
 			_ = storage.StoreSession(context.Background(), []byte("fake-session"))
 		}
 		return Root(cx)
@@ -889,7 +893,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 	calls := 0
 	var dataDir string
 	orig := telegramLiveFetch
-	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -940,7 +944,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 		return app.Exists("text:Telegram api 凭据已保存（api_hash 在系统钥匙串中）。")
 	})
 
-	storage, err := sources.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key)
+	storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1616,11 +1620,11 @@ func TestRSSOPMLExportViaSaver(t *testing.T) {
 	if strings.Contains(string(data), "htmlUrl") {
 		t.Fatalf("exported OPML contains htmlUrl: %s", data)
 	}
-	feeds, err := sources.ParseOPML(data)
+	feeds, err := rss.ParseOPML(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []sources.Feed{
+	want := []rss.Feed{
 		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
 		{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases"},
 	}
@@ -1670,11 +1674,11 @@ func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
 	}
 }
 
-type telegramThumbStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgID int) ([]byte, error)
+type telegramThumbStub func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error)
 
-type telegramLiveStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error)
+type telegramLiveStub func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error)
 
-type telegramThumbBatchStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error)
+type telegramThumbBatchStub func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error)
 
 func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLiveStub, thumb telegramThumbStub, many ...telegramThumbBatchStub) (*nsgotest.App, string) {
 	t.Helper()
@@ -1682,7 +1686,7 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 	telegramThumbFetch = thumb
 	t.Cleanup(func() { telegramThumbFetch = origThumb })
 	origMany := telegramThumbFetchMany
-	batch := telegramThumbBatchStub(func(context.Context, int, string, *sources.EncryptedSessionStorage, []int) (map[int][]byte, error) {
+	batch := telegramThumbBatchStub(func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, []int) (map[int][]byte, error) {
 		return map[int][]byte{}, nil
 	})
 	if len(many) > 0 && many[0] != nil {
@@ -1692,7 +1696,7 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 	t.Cleanup(func() { telegramThumbFetchMany = origMany })
 	origLive := telegramLiveFetch
 	if live == nil {
-		live = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+		live = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 			return nil, watermark, nil
 		}
 	}
@@ -1711,7 +1715,7 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 			st.Upsert(items)
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
-		if storage, err := sources.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
+		if storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
 			_ = storage.StoreSession(context.Background(), []byte("fake-session"))
 		}
 		return Root(cx)
@@ -1779,7 +1783,7 @@ func mediaDirFiles(dataDir string) []string {
 func TestTelegramThumbDownloadSuccess(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3}
 	var calls atomic.Int32
-	app, dataDir := startTelegramThumbApp(t, "101", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+	app, dataDir := startTelegramThumbApp(t, "101", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		calls.Add(1)
 		return png, nil
 	})
@@ -1811,7 +1815,7 @@ func TestTelegramThumbDownloadSuccess(t *testing.T) {
 
 func TestTelegramThumbErrorSilentAndRetry(t *testing.T) {
 	var calls atomic.Int32
-	app, dataDir := startTelegramThumbApp(t, "102", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+	app, dataDir := startTelegramThumbApp(t, "102", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		calls.Add(1)
 		return nil, errors.New("stub boom")
 	})
@@ -1838,7 +1842,7 @@ func TestTelegramThumbErrorSilentAndRetry(t *testing.T) {
 
 func TestTelegramThumbEvilExternalIDNoEscape(t *testing.T) {
 	var calls atomic.Int32
-	app, dataDir := startTelegramThumbApp(t, "../evil", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+	app, dataDir := startTelegramThumbApp(t, "../evil", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		calls.Add(1)
 		return []byte("png"), nil
 	})
@@ -1871,7 +1875,7 @@ func TestTelegramThumbEvilExternalIDNoEscape(t *testing.T) {
 
 func TestTelegramThumbOversizeNoFile(t *testing.T) {
 	var calls atomic.Int32
-	app, dataDir := startTelegramThumbApp(t, "103", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+	app, dataDir := startTelegramThumbApp(t, "103", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		calls.Add(1)
 		return make([]byte, (4<<20)+1), nil
 	})
@@ -1896,7 +1900,7 @@ func TestTelegramSavedSessionStaysLoggedInWhenSyncFails(t *testing.T) {
 		Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
 		SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 	}}
-	app, _ := startTelegramSessionApp(t, items, func(context.Context, int, string, *sources.EncryptedSessionStorage, int) ([]model.Item, int, error) {
+	app, _ := startTelegramSessionApp(t, items, func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, int) ([]model.Item, int, error) {
 		return nil, 0, errors.New("offline")
 	}, nil)
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:Telegram 同步失败：offline") })
@@ -1994,11 +1998,11 @@ func TestTelegramThumbDoesNotShowSyncBusy(t *testing.T) {
 			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
 		},
 	}
-	live := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	live := func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		liveCalls.Add(1)
 		return nil, watermark, nil
 	}
-	thumb := func(ctx context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+	thumb := func(ctx context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		enterOnce.Do(func() { close(entered) })
 		select {
 		case <-release:
@@ -2060,7 +2064,7 @@ func TestTelegramThumbSupersededOnSelectionChange(t *testing.T) {
 			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
 		},
 	}
-	thumb := func(ctx context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgID int) ([]byte, error) {
+	thumb := func(ctx context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
 		if msgID == 201 {
 			enterOnce.Do(func() { close(enteredFirst) })
 			<-ctx.Done()
@@ -2099,7 +2103,7 @@ func TestTelegramThumbSupersededOnSelectionChange(t *testing.T) {
 func TestTelegramLogoutClearsLocalSession(t *testing.T) {
 	orig := telegramLogoutServer
 	var calls atomic.Int32
-	telegramLogoutServer = func(_ context.Context, apiID int, _ string, _ *sources.EncryptedSessionStorage) error {
+	telegramLogoutServer = func(_ context.Context, apiID int, _ string, _ *telegramsrc.EncryptedSessionStorage) error {
 		calls.Add(1)
 		if apiID != 123456 {
 			t.Errorf("logout apiID = %d, want 123456", apiID)
@@ -2153,7 +2157,7 @@ func TestTelegramLogoutClearsLocalSession(t *testing.T) {
 
 func TestTelegramLogoutServerFailureKeepsSession(t *testing.T) {
 	orig := telegramLogoutServer
-	telegramLogoutServer = func(context.Context, int, string, *sources.EncryptedSessionStorage) error {
+	telegramLogoutServer = func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage) error {
 		return errors.New("server down")
 	}
 	t.Cleanup(func() { telegramLogoutServer = orig })
@@ -2188,7 +2192,7 @@ func TestTelegramLogoutServerFailureKeepsSession(t *testing.T) {
 func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
 	var mu sync.Mutex
 	var marks []int
-	live := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+	live := func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
 		marks = append(marks, watermark)
 		n := len(marks)
@@ -2211,7 +2215,7 @@ func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
 			return nil, watermark, nil
 		}
 	}
-	thumb := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgID int) ([]byte, error) {
+	thumb := func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
 		if msgID != 301 {
 			return nil, fmt.Errorf("unexpected thumb msg %d", msgID)
 		}
@@ -2269,62 +2273,62 @@ func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
 }
 
 func TestTelegramDisplayHelpers(t *testing.T) {
-	if got := rowExcerpt("https://x.com/a", "https://x.com/a", "https://x.com/a"); got != "" {
+	if got := kit.RowExcerpt("https://x.com/a", "https://x.com/a", "https://x.com/a"); got != "" {
 		t.Fatalf("duplicate URL excerpt = %q, want empty", got)
 	}
-	if got := rowExcerpt("标题", "https://example.com", "https://example.com"); got != "" {
+	if got := kit.RowExcerpt("标题", "https://example.com", "https://example.com"); got != "" {
 		t.Fatalf("URL body excerpt = %q, want empty", got)
 	}
-	if got := rowExcerpt("标题", "https://example.com", "第一行\n第二行"); got != "第一行" {
+	if got := kit.RowExcerpt("标题", "https://example.com", "第一行\n第二行"); got != "第一行" {
 		t.Fatalf("normal excerpt = %q, want first line", got)
 	}
-	if got := detailParagraphs("https://x.com/a", "https://x.com/a", "https://x.com/a"); len(got) != 0 {
+	if got := kit.DetailParagraphs("https://x.com/a", "https://x.com/a", "https://x.com/a"); len(got) != 0 {
 		t.Fatalf("duplicate URL paragraphs = %v, want empty", got)
 	}
-	if got := detailParagraphs("标题", "https://example.com", "第一段\n\n标题\n\nhttps://example.com\n\n第二段"); !reflect.DeepEqual(got, []string{"第一段", "第二段"}) {
+	if got := kit.DetailParagraphs("标题", "https://example.com", "第一段\n\n标题\n\nhttps://example.com\n\n第二段"); !reflect.DeepEqual(got, []string{"第一段", "第二段"}) {
 		t.Fatalf("deduped paragraphs = %v", got)
 	}
 
 	png := model.Item{Kind: model.KindImage, Media: []model.Media{{LocalPath: "/tmp/a.jpg", MIME: "image/jpeg", Width: 200, Height: 100}}}
-	if src, video, ok := inlinePreview(png); !ok || video || src != "file:///tmp/a.jpg" {
+	if src, video, ok := kit.InlinePreview(png); !ok || video || src != "file:///tmp/a.jpg" {
 		t.Fatalf("local preview = %q/%v/%v", src, video, ok)
 	}
 	videoItem := model.Item{Kind: model.KindVideo, Media: []model.Media{{URL: "https://example.com/v.mp4", MIME: "video/mp4"}}}
-	if src, video, ok := inlinePreview(videoItem); !ok || !video || src != "https://example.com/v.mp4" {
+	if src, video, ok := kit.InlinePreview(videoItem); !ok || !video || src != "https://example.com/v.mp4" {
 		t.Fatalf("remote video preview = %q/%v/%v", src, video, ok)
 	}
 	noPreview := model.Item{Source: model.SourceTelegram, Kind: model.KindImage, Media: []model.Media{{MIME: "image/jpeg", Width: 756}}}
-	if _, _, ok := inlinePreview(noPreview); ok {
+	if _, _, ok := kit.InlinePreview(noPreview); ok {
 		t.Fatal("media without URL or local path reported a preview")
 	}
-	if got := mediaMetaLabel(noPreview); got != "图片 · image/jpeg" {
+	if got := kit.MediaMetaLabel(noPreview); got != "图片 · image/jpeg" {
 		t.Fatalf("meta without height = %q", got)
 	}
 	withDims := model.Item{Kind: model.KindImage, Media: []model.Media{{MIME: "image/jpeg", Width: 1200, Height: 800}}}
-	if got := mediaMetaLabel(withDims); got != "图片 · image/jpeg · 1200×800" {
+	if got := kit.MediaMetaLabel(withDims); got != "图片 · image/jpeg · 1200×800" {
 		t.Fatalf("meta with dims = %q", got)
 	}
-	if got := mediaSummaryHint(noPreview); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+	if got := kit.MediaSummaryHint(noPreview); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
 		t.Fatalf("no-preview hint = %q", got)
 	}
-	if got := mediaSummaryHint(png); got != "上方为内联预览（Telegram 缩略图自动下载，原图按需）。" {
+	if got := kit.MediaSummaryHint(png); got != "上方为内联预览（Telegram 缩略图自动下载，原图按需）。" {
 		t.Fatalf("preview hint = %q", got)
 	}
-	if got := mediaSummaryHint(model.Item{Source: model.SourceRaindrop, Kind: model.KindFile, Media: []model.Media{{MIME: "application/pdf"}}}); got != "该媒体暂无内联预览。" {
+	if got := kit.MediaSummaryHint(model.Item{Source: model.SourceRaindrop, Kind: model.KindFile, Media: []model.Media{{MIME: "application/pdf"}}}); got != "该媒体暂无内联预览。" {
 		t.Fatalf("other media hint = %q", got)
 	}
 	linkPreview := model.Item{Kind: model.KindLink, Media: []model.Media{{URL: "https://pbs.twimg.com/card_img/test.jpg", MIME: "image/jpeg"}}}
-	if got := mediaSummaryHint(linkPreview); got != "上方为链接预览图。" {
+	if got := kit.MediaSummaryHint(linkPreview); got != "上方为链接预览图。" {
 		t.Fatalf("link preview hint = %q", got)
 	}
 	tgLinkThumb := model.Item{Source: model.SourceTelegram, Kind: model.KindLink, Media: []model.Media{{MIME: "image/jpeg"}}}
-	if got := mediaSummaryHint(tgLinkThumb); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+	if got := kit.MediaSummaryHint(tgLinkThumb); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
 		t.Fatalf("telegram link thumb hint = %q", got)
 	}
-	if got := domainInitial("例子.com"); got != "例" {
+	if got := kit.DomainInitial("例子.com"); got != "例" {
 		t.Fatalf("domainInitial unicode = %q", got)
 	}
-	if got := domainInitial(""); got != "?" {
+	if got := kit.DomainInitial(""); got != "?" {
 		t.Fatalf("domainInitial empty = %q", got)
 	}
 }
@@ -2386,7 +2390,7 @@ func TestTelegramThumbPrefetchFillsList(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 3, 3}
 	var mu sync.Mutex
 	var requested []int
-	many := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
+	many := func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
 		mu.Lock()
 		requested = append(requested, msgIDs...)
 		mu.Unlock()
@@ -2459,12 +2463,12 @@ func TestTelegramThumbPrefetchFillsList(t *testing.T) {
 func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 	orig := fetchXPreview
 	var calls atomic.Int32
-	fetchXPreview = func(_ context.Context, _ *http.Client, raw string) (sources.LinkPreview, error) {
+	fetchXPreview = func(_ context.Context, _ *http.Client, raw string) (xsource.LinkPreview, error) {
 		calls.Add(1)
 		if !strings.Contains(raw, "x.com/dingyi/status/2133048723819430118") {
-			return sources.LinkPreview{}, errors.New("unexpected url")
+			return xsource.LinkPreview{}, errors.New("unexpected url")
 		}
-		return sources.LinkPreview{
+		return xsource.LinkPreview{
 			Title:  "Ding (@dingyi)",
 			Body:   "OpenKodo 速度还可以，比 OpenCode Go 便宜一半。\n\nhttps://openkodo.ai/",
 			Author: "Ding (@dingyi)",
