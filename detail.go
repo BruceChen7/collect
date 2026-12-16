@@ -90,6 +90,41 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 	}
 }
 
+func (a *app) mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
+	return core.Show{
+		When: func() bool {
+			it := sel()
+			if it == nil || len(it.Media) == 0 {
+				return false
+			}
+			m := it.Media[0]
+			return m.LocalPath != "" || strings.HasPrefix(m.URL, "http")
+		},
+		Then: func(*core.Scope) core.Node {
+			it := sel()
+			m := it.Media[0]
+			src := m.URL
+			if m.LocalPath != "" {
+				src = "file://" + m.LocalPath
+			}
+			if it.Kind == model.KindVideo {
+				return core.Video{
+					Source: src, TestID: "itemVideo",
+					Style: core.Style{Width: core.Pct(100), Height: core.Pt(240)},
+				}
+			}
+			var ratio float32
+			if m.Width > 0 && m.Height > 0 {
+				ratio = float32(m.Width) / float32(m.Height)
+			}
+			return ui.Image{
+				Source: core.Src(src), TestID: "itemImage", Label: it.Title, AspectRatio: ratio,
+				Style: core.Style{Width: core.Pct(100)},
+			}
+		},
+	}
+}
+
 func (a *app) detailBody(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := func() *model.Item { return a.selected.Get() }
@@ -171,6 +206,8 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 			},
 		},
 
+		a.mediaPreview(cx, sel),
+
 		// media summary (thumbnail-first policy: local file arrives only after download)
 		core.Show{
 			When: func() bool { it := sel(); return it != nil && len(it.Media) > 0 },
@@ -207,7 +244,7 @@ func (a *app) detailBody(cx *core.Scope) core.Node {
 								}
 								return s
 							}, 13, core.FontWeightSemibold, colors.Text),
-							txt(cx, "缩略图/元信息已同步；原文件按需拉取（Telegram 文件默认不自动下载）。", 12, core.FontWeightNormal, colors.Muted),
+							txt(cx, "上方为内联预览（Telegram 缩略图自动下载，原图按需）。", 12, core.FontWeightNormal, colors.Muted),
 						),
 					},
 				}

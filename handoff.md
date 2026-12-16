@@ -8,7 +8,7 @@
 
 ## 当前状态快照
 
-- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 67/67 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
+- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 71/71 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
 - 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工具链：mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
@@ -26,7 +26,7 @@
 - 补齐：`MessagesGetHistory` 以 `settings.json` 里持久化的连续游标（`telegram_sync_cursor`）为水位分页拉取（`MinID`/`OffsetID`）；首次播种以 `telegram_sync_seeded` 标记一次（播种值取本地最大 message_id、可为 0，播种后即使游标为 0 也永不从本地条目重算，水位即游标快照），拉到的条目先经 Upsert 落库，再合并写回 `settings.json`，写回成功才回主线程更新内存游标（写回失败仅提示游标未持久化、内存游标保持旧值、下次重叠补齐）；同步失败回 `idle` 步态（设置页显示「开始登录」而非「取消登录」），成功才置 `done`，登出操作与同步同享 10 分钟超时，失败保留已拉条目并报错、下次重叠补齐（Upsert 去重）；FloodWait 按服务端秒数退避重试（单次补齐总上限 5 次、单次等待上限 120 秒）；消息映射复用导出导入口径（实体首链接、UTF-16 偏移切片、媒体元信息）；打开 App 时检测到会话后自动补齐一次，侧栏同步按钮随时增量补齐；
 - 兜底不变：无会话时同步走导出文件导入（设置页选文件或 `COLLECT_TELEGRAM_EXPORT`）。
 
-后续未做：QR 登录（需登录期 updates）；后台实时订阅（已确认补齐足够，暂不做）；媒体缩略图/原文件按需下载回填 `Media.LocalPath`；Saved 内编辑/删除消息的对账（补齐只拉水位之后的新消息，已删的旧条目不自动消失）。
+后续未做：QR 登录（需登录期 updates）；后台实时订阅（已确认补齐足够，暂不做）；Saved 内编辑/删除消息的对账（补齐只拉水位之后的新消息，已删的旧条目不自动消失）。媒体缩略图已做：Telegram 图片/视频打开详情时自动下载缩略图回填 `Media.LocalPath` 并内联预览，原图按需未做。
 
 验证情况：`nsgo check` 通过；`nsgo test` 48/48（新增消息映射、水位推导、分页/FloodWait 编排假服务器、全过滤页无进展、服务消息全页跨页不中断、加密会话往返/错密钥/明文不落盘、api 凭据保存落 Secrets、无凭据登录校验、seed-0 部分失败后重同步、seed 失败释放操作位后可再同步、游标写回失败保持旧游标与已登录态、坏会话密钥显示登录表单、settings 合并写）；macOS 截图目检设置页两端；Android APK 构建成功（8.3 MB）。**真机登录未验**：需用户在设置页用自己账号走一遍手机号登录 → 同步 Saved → 重开 App 免登录自动补齐 → 再次同步新增 0 条；失败原因应显示在设置页与 sidebar 且本地数据不丢。范围仍为仅 Saved Messages 对话，频道内未转存收藏不可见（调研原文在 `.pi/research/2026-12-16-...` 第 2 节）。
 
@@ -78,7 +78,7 @@
 
 - （已完成）同步按钮 Busy 态（`ui.Button.Busy` + BusyLabel，三源全路径清除、忙碌防重按）与详情页「复制链接」真写系统剪贴板（`cx.SetClipboard`）、⌘K 聚焦搜索（`Ref.Focus()`）；
 - 列表首入场 stagger 波浪（DESIGN.md 动效清单标「待实现核对」）；
-- 媒体下载管理：Raindrop cover 缓存、Telegram 媒体按需下载后回填 `Media.LocalPath`、详情页内联看图/播视频（现在只显示元信息行）；
+- （已完成）媒体内联预览：Raindrop cover 与带 URL 的媒体直接内联图/视频（`ui.Image`/`core.Video`），Telegram 图片/视频缩略图在选中条目时自动下载回填 `Media.LocalPath` 并内联预览；原图按需下载未做；
 - 详情正文可选文本已开（SelectableOn），高亮/笔记未做（Omnivore 式标注在原型借鉴里，产品未承诺）；
 - 应用图标（`assets/Icon.png` 1024 或 macOS `.icon`）与启动图；`nsgo.yaml` 仍是模板默认名/版本；
 - 无 Xcode 环境下 iOS 目标不可用（本机无 Xcode，与产品无关，iOS 不在目标内）。

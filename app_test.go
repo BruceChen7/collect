@@ -406,6 +406,31 @@ func TestCmdKFocusesSearch(t *testing.T) {
 	}
 }
 
+func TestDetailShowsRaindropCoverImage(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:sourceTabs >> text:Raindrop")
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+}
+
+func TestScreenshotDetailCover(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:sourceTabs >> text:Raindrop")
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	app.Settle()
+	app.Screenshot("desktop-detail-cover")
+}
+
 func TestScreenshotSyncBusy(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once

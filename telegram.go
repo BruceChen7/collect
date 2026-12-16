@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -639,4 +640,119 @@ func (a *app) saveTelegramCreds() {
 			a.setFeedback("Telegram api 凭据已保存（api_hash 在系统钥匙串中）。")
 		})
 	}()
+}
+
+func (a *app) maybeDownloadTelegramThumb(it model.Item) {
+	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
+		return
+	}
+	if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+		return
+	}
+	if a.tgThumbBusy || a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		return
+	}
+	if !sources.TelegramSessionFileExists(a.telegramSessionPath()) {
+		return
+	}
+	ctx, ok := a.beginTelegramOp(tgOpSync)
+	if !ok {
+		return
+	}
+	a.busyTelegram.Set(true)
+	a.tgThumbBusy = true
+	cx := a.cx
+	apiID := a.cfg.TelegramAPIID
+	key := it.Key()
+	extID := it.ExternalID
+	go func() {
+		path, err := a.downloadTelegramThumbnail(ctx, apiID, extID)
+		cx.Post(func() {
+			a.tgThumbBusy = false
+			a.finishTelegramOp()
+			if err != nil {
+				if errors.Is(err, errTelegramNotLoggedIn) {
+					a.tgSessionSaved.Set(false)
+					a.tgAuthorized.Set(false)
+					a.tgStep.Set(tgStepIdle)
+				}
+				return
+			}
+			if a.st.SetMediaLocalPath(key, path) {
+				a.refresh()
+			}
+		})
+	}()
+}
+
+func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, externalID string) (string, error) {
+	if apiID <= 0 {
+		return "", errors.New("telegram api_id missing")
+	}
+	msgID, err := strconv.Atoi(externalID)
+	if err != nil {
+		return "", err
+	}
+	hash, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash)
+	if err != nil {
+		return "", err
+	}
+	if !ok || strings.TrimSpace(hash) == "" {
+		return "", errors.New("telegram api_hash missing")
+	}
+	storage, err := a.telegramStorageAt(a.telegramSessionPath(), false)
+	if err != nil {
+		return "", err
+	}
+	client := telegram.NewClient(apiID, strings.TrimSpace(hash), telegram.Options{SessionStorage: storage, NoUpdates: true})
+	var data []byte
+	runErr := client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return errTelegramNotLoggedIn
+		}
+		resp, err := client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
+		if err != nil {
+			return err
+		}
+		msgs, _, _ := telegramHistoryMessages(resp)
+		var found *tg.Message
+		for _, m := range msgs {
+			if m.ID == msgID {
+				found = m
+				break
+			}
+		}
+		if found == nil {
+			return errors.New("telegram message not found")
+		}
+		loc, ok := sources.TelegramThumbLocation(found)
+		if !ok {
+			return errors.New("telegram message has no downloadable thumbnail")
+		}
+		var buf bytes.Buffer
+		if _, err := client.Download(loc).Stream(ctx, &buf); err != nil {
+			return err
+		}
+		if buf.Len() == 0 || buf.Len() > 4<<20 {
+			return fmt.Errorf("telegram thumbnail size %d out of range", buf.Len())
+		}
+		data = buf.Bytes()
+		return nil
+	})
+	if runErr != nil {
+		return "", runErr
+	}
+	dir := filepath.Join(a.cx.DataDir(), "media")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "telegram-"+externalID+".jpg")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }

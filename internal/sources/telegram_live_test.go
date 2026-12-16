@@ -373,6 +373,45 @@ func TestMapTelegramMessageProgressivePhotoSize(t *testing.T) {
 	}
 }
 
+func TestTelegramThumbLocation(t *testing.T) {
+	photoMsg := &tg.Message{ID: 1, Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{
+		ID: 10, AccessHash: 20, FileReference: []byte("ref"),
+		Sizes: []tg.PhotoSizeClass{
+			&tg.PhotoSize{Type: "s", W: 90, H: 90},
+			&tg.PhotoSize{Type: "m", W: 320, H: 240},
+			&tg.PhotoSize{Type: "x", W: 1280, H: 960},
+		},
+	}}}
+	loc, ok := TelegramThumbLocation(photoMsg)
+	if !ok {
+		t.Fatal("photo location missing")
+	}
+	pl, isPhoto := loc.(*tg.InputPhotoFileLocation)
+	if !isPhoto || pl.ThumbSize != "m" || pl.ID != 10 || pl.AccessHash != 20 {
+		t.Fatalf("photo loc = %+v", loc)
+	}
+
+	docMsg := &tg.Message{ID: 2, Media: &tg.MessageMediaDocument{Document: &tg.Document{
+		ID: 30, AccessHash: 40, FileReference: []byte("dref"), MimeType: "image/jpeg",
+		Thumbs: []tg.PhotoSizeClass{&tg.PhotoSize{Type: "s", W: 90, H: 90}},
+	}}}
+	loc, ok = TelegramThumbLocation(docMsg)
+	if !ok {
+		t.Fatal("document location missing")
+	}
+	dl, isDoc := loc.(*tg.InputDocumentFileLocation)
+	if !isDoc || dl.ThumbSize != "s" || dl.ID != 30 {
+		t.Fatalf("doc loc = %+v", loc)
+	}
+
+	if _, ok := TelegramThumbLocation(&tg.Message{ID: 3}); ok {
+		t.Fatal("media-less message produced a location")
+	}
+	if _, ok := TelegramThumbLocation(nil); ok {
+		t.Fatal("nil message produced a location")
+	}
+}
+
 func TestLargestPhotoSizeMixedScores(t *testing.T) {
 	w, h := largestPhotoSize([]tg.PhotoSizeClass{
 		&tg.PhotoSize{W: 90, H: 90},

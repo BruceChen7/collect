@@ -65,6 +65,7 @@ type app struct {
 	tgAPIHashDraft  *core.Signal[string]
 	tgLogin         *telegramLogin
 	tgAutoSynced    bool
+	tgThumbBusy    bool
 	busyRaindrop   *core.Signal[bool]
 	busyRSS        *core.Signal[bool]
 	busyTelegram   *core.Signal[bool]
@@ -223,6 +224,9 @@ func Root(cx *core.Scope) core.Node {
 
 	a.refreshTokenState()
 	a.refreshTelegramState()
+	if it := a.selected.Get(); it != nil {
+		a.maybeDownloadTelegramThumb(*it)
+	}
 	if autoRSSOnLaunch {
 		a.syncRSS(true)
 	}
@@ -302,6 +306,9 @@ func (a *app) selectKey(key string) {
 	a.detailOpen.Set(true)
 	a.st.MarkRead(key)
 	a.refresh()
+	if it := a.selected.Get(); it != nil {
+		a.maybeDownloadTelegramThumb(*it)
+	}
 }
 
 func (a *app) moveSelection(delta int) {

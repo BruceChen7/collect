@@ -64,3 +64,39 @@ func TestOpenRoundTrip(t *testing.T) {
 		t.Fatalf("round trip lost items: %d", len(s2.Items()))
 	}
 }
+
+func TestSetMediaLocalPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withMedia := model.Item{
+		Source: model.SourceTelegram, ExternalID: "42", Kind: model.KindImage,
+		Title: "pic", Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+	}
+	noMedia := model.Item{Source: model.SourceTelegram, ExternalID: "43", Kind: model.KindText, Title: "txt"}
+	st.Upsert([]model.Item{withMedia, noMedia})
+	if st.SetMediaLocalPath("telegram:missing", "/tmp/x.jpg") {
+		t.Fatal("missing key reported success")
+	}
+	if st.SetMediaLocalPath(noMedia.Key(), "/tmp/x.jpg") {
+		t.Fatal("media-less item reported success")
+	}
+	if !st.SetMediaLocalPath(withMedia.Key(), "/tmp/thumb.jpg") {
+		t.Fatal("set media path failed")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range reopened.Items() {
+		if it.Key() == withMedia.Key() {
+			if len(it.Media) != 1 || it.Media[0].LocalPath != "/tmp/thumb.jpg" {
+				t.Fatalf("persisted media = %+v", it.Media)
+			}
+			return
+		}
+	}
+	t.Fatal("item missing after reopen")
+}

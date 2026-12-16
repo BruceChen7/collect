@@ -114,6 +114,19 @@ func (s *Store) SetArchived(key string, archived bool) bool {
 	return archived
 }
 
+// SetMediaLocalPath records a downloaded first-media local path. Reports whether the item exists.
+func (s *Store) SetMediaLocalPath(key, localPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pos, ok := s.index[key]
+	if !ok || len(s.items[pos].Media) == 0 {
+		return false
+	}
+	s.items[pos].Media[0].LocalPath = localPath
+	_ = s.saveLocked()
+	return true
+}
+
 // MarkRead clears the unread flag; opening an item counts as reading it.
 func (s *Store) MarkRead(key string) {
 	s.mu.Lock()
