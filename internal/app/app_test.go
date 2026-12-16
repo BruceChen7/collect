@@ -967,6 +967,59 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 	waitText(t, app, "收件箱")
 }
 
+func TestMobileSystemBackReturnsFromDetail(t *testing.T) {
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844),
+		nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}),
+	)
+	waitText(t, app, "收件箱")
+	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	waitText(t, app, "收藏时间（来源侧）")
+
+	unhandled := app.BackUnhandled
+	app.Back()
+	waitText(t, app, "收件箱")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("text:收藏时间（来源侧）") })
+	if app.BackUnhandled != unhandled {
+		t.Fatalf("back on detail was unhandled: %d -> %d", unhandled, app.BackUnhandled)
+	}
+
+	app.Back()
+	app.WaitUntil(3*time.Second, func() bool { return app.BackUnhandled == unhandled+1 })
+}
+
+func TestMobileDetailClearsSafeAreaAndFitsToolbar(t *testing.T) {
+	const (
+		width       = 390
+		topInset    = 44
+		bottomInset = 24
+	)
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(width, 844),
+		nsgotest.Environment(core.Environment{
+			OS:       core.OSAndroid,
+			Idiom:    core.IdiomPhone,
+			SafeArea: core.Edges{Top: topInset, Bottom: bottomInset},
+		}),
+	)
+	waitText(t, app, "收件箱")
+	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	waitText(t, app, "收藏时间（来源侧）")
+
+	for _, sel := range []string{"id:openOriginal", "id:starToggle", "role:button 归档", "role:button 复制链接", "role:button 返回"} {
+		matches := app.Query(sel)
+		if len(matches) != 1 {
+			t.Fatalf("%s matched %d views, want 1", sel, len(matches))
+		}
+		b := matches[0].Bounds()
+		if nsgotest.Target() == "" && b.Origin.Y < topInset {
+			t.Errorf("%s top = %v, want >= %v", sel, b.Origin.Y, topInset)
+		}
+		if b.Origin.X < 0 || b.Origin.X+b.Size.Width > width {
+			t.Errorf("%s spans x %v..%v, want within 0..%v", sel, b.Origin.X, b.Origin.X+b.Size.Width, width)
+		}
+	}
+}
+
 func TestTelegramHistoryMessagesFilteringAndRawCount(t *testing.T) {
 	slice := &tg.MessagesMessagesSlice{Count: 3, Messages: []tg.MessageClass{
 		&tg.Message{ID: 3, Message: "c"},
