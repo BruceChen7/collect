@@ -24,8 +24,8 @@ func TestNeedsFullTextAndApply(t *testing.T) {
 		name string
 		edit func(*model.Item)
 	}{
-		{"marked full text", func(x *model.Item) { x.FullText = true }},
-		{"checked extraction", func(x *model.Item) { x.FullTextChecked = true }},
+		{"checked HTML", func(x *model.Item) { x.HTMLChecked = true }},
+		{"extracted HTML", func(x *model.Item) { x.ExtractedHTML = "<p>full</p>" }},
 		{"non-http url", func(x *model.Item) { x.Body = ""; x.URL = "file:///tmp/a.html" }},
 		{"other source", func(x *model.Item) { x.Source = model.SourceRaindrop }},
 		{"not article", func(x *model.Item) { x.Kind = model.KindLink }},
@@ -42,21 +42,28 @@ func TestNeedsFullTextAndApply(t *testing.T) {
 	if !NeedsFullText(longSummary) {
 		t.Fatal("long feed summary should still need linked full text")
 	}
+	legacyFullText := it
+	legacyFullText.FullText = true
+	legacyFullText.FullTextChecked = true
+	if !NeedsFullText(legacyFullText) {
+		t.Fatal("legacy extracted text without HTML should backfill rich HTML")
+	}
 
-	if got, changed := ApplyFullText(it, "  "); changed || got.FullTextChecked {
+	if got, changed := ApplyExtracted(it, ExtractedArticle{}); changed || got.FullTextChecked {
 		t.Fatalf("empty extraction changed item: %+v changed=%v", got, changed)
 	}
-	got, changed := ApplyFullText(it, "tiny")
-	if !changed || got.Body != summary || got.FullText || !got.FullTextChecked {
+	got, changed := ApplyExtracted(it, ExtractedArticle{Text: "tiny", HTML: "<p>tiny</p>"})
+	if !changed || got.Body != summary || got.FullText || !got.FullTextChecked || !got.HTMLChecked || got.ExtractedHTML != "" {
 		t.Fatalf("shorter extraction = %+v changed=%v", got, changed)
 	}
 	if NeedsFullText(got) {
 		t.Fatal("checked extraction still needs full text")
 	}
 	extracted := "First extracted paragraph with substantial linked article text.\n\nSecond extracted paragraph with more detail."
-	got, changed = ApplyFullText(it, "  "+extracted+"\n")
-	if !changed || got.Body != extracted || !got.FullText || !got.FullTextChecked {
-		t.Fatalf("apply full text = %+v changed=%v", got, changed)
+	articleHTML := "<p>First extracted paragraph with substantial linked article text.</p><p>Second extracted paragraph with more detail.</p>"
+	got, changed = ApplyExtracted(it, ExtractedArticle{Text: "  " + extracted + "\n", HTML: articleHTML})
+	if !changed || got.Body != extracted || got.ExtractedHTML != articleHTML || !got.FullText || !got.FullTextChecked || !got.HTMLChecked {
+		t.Fatalf("apply extracted article = %+v changed=%v", got, changed)
 	}
 	if NeedsFullText(got) {
 		t.Fatal("applied full-text item still needs extraction")
@@ -110,6 +117,7 @@ func TestArticleExtractorExtractsParagraphs(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		fmt.Fprintf(&page, "<p>%s%d</p>", para, i)
 	}
+	page.WriteString(`<img src="/hero.png" alt="Hero"><img data-src="/lazy.png" alt="Lazy"><script>evil()</script>`)
 	page.WriteString("<ul><li>First item</li><li>Second item</li></ul></article></body></html>")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -118,20 +126,34 @@ func TestArticleExtractorExtractsParagraphs(t *testing.T) {
 	defer srv.Close()
 
 	extractor := &ArticleExtractor{HTTP: srv.Client(), AllowPrivateHosts: true}
-	text, err := extractor.Extract(context.Background(), srv.URL+"/post")
+	article, err := extractor.ExtractArticle(context.Background(), srv.URL+"/post")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Story Heading", "substantial article paragraph", "First item", "Second item"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("extracted text missing %q: %q", want, text)
+		if !strings.Contains(article.Text, want) {
+			t.Errorf("extracted text missing %q: %q", want, article.Text)
 		}
 	}
-	if !strings.Contains(text, "\n\n") {
-		t.Fatalf("extracted text lacks paragraph breaks: %q", text)
+	if !strings.Contains(article.Text, "\n\n") {
+		t.Fatalf("extracted text lacks paragraph breaks: %q", article.Text)
 	}
-	if strings.Contains(text, "<p>") || strings.Contains(text, "<li>") {
-		t.Fatalf("extracted text kept HTML markup: %q", text)
+	if strings.Contains(article.Text, "<p>") || strings.Contains(article.Text, "<li>") {
+		t.Fatalf("extracted text kept HTML markup: %q", article.Text)
+	}
+	for _, want := range []string{srv.URL + "/hero.png", srv.URL + "/lazy.png", `alt="Story Heading"`} {
+		if want == `alt="Story Heading"` {
+			continue
+		}
+		if !strings.Contains(article.HTML, want) {
+			t.Errorf("extracted HTML missing %q: %q", want, article.HTML)
+		}
+	}
+	if strings.Contains(article.HTML, "<script") || strings.Contains(article.HTML, "evil()") {
+		t.Fatalf("extracted HTML kept script: %q", article.HTML)
+	}
+	if !strings.Contains(article.HTML, `referrerpolicy="no-referrer"`) {
+		t.Fatalf("extracted HTML missing image referrer policy: %q", article.HTML)
 	}
 }
 

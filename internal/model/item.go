@@ -63,7 +63,10 @@ type Item struct {
 	Kind            Kind            `json:"kind"`
 	Title           string          `json:"title"`
 	Body            string          `json:"body"`
+	ContentHTML     string          `json:"content_html,omitempty"`
+	ExtractedHTML   string          `json:"extracted_html,omitempty"`
 	FullText        bool            `json:"full_text,omitempty"`
+	HTMLChecked     bool            `json:"html_checked,omitempty"`
 	FullTextChecked bool            `json:"full_text_checked,omitempty"`
 	URL             string          `json:"url,omitempty"`
 	Author          string          `json:"author,omitempty"`

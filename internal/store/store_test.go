@@ -95,11 +95,12 @@ func TestSetExtractedTextPreservesSyncedFields(t *testing.T) {
 	s.Upsert([]model.Item{item})
 
 	extracted := "Extracted body\n\nSecond paragraph"
-	if !s.SetExtractedText("rss:story", item.URL, extracted, true, true) {
+	extractedHTML := "<p>Extracted body</p><p>Second paragraph</p>"
+	if !s.SetExtractedText("rss:story", item.URL, extracted, extractedHTML, true, true, true) {
 		t.Fatal("SetExtractedText did not update item")
 	}
 	got := s.Items()[0]
-	if got.Body != extracted || !got.FullText || !got.FullTextChecked || !got.Starred || got.Title != item.Title {
+	if got.Body != extracted || got.ExtractedHTML != extractedHTML || !got.FullText || !got.FullTextChecked || !got.HTMLChecked || !got.Starred || got.Title != item.Title {
 		t.Fatalf("after extraction = %+v", got)
 	}
 
@@ -108,22 +109,22 @@ func TestSetExtractedTextPreservesSyncedFields(t *testing.T) {
 	update.Body = "Article URL: https://example.com/story Points: 10"
 	s.Upsert([]model.Item{update})
 	got = s.Items()[0]
-	if got.Body != extracted || !got.FullText || !got.FullTextChecked || got.Title != "Title from sync" {
+	if got.Body != extracted || got.ExtractedHTML != extractedHTML || !got.FullText || !got.FullTextChecked || !got.HTMLChecked || got.Title != "Title from sync" {
 		t.Fatalf("summary refresh lost extracted fields or title: %+v", got)
 	}
 
-	if s.SetExtractedText("rss:story", "https://example.com/other", "other body", false, false) {
+	if s.SetExtractedText("rss:story", "https://example.com/other", "other body", "<p>other</p>", false, false, false) {
 		t.Fatal("SetExtractedText updated item with changed URL")
 	}
 	got = s.Items()[0]
-	if got.Body != extracted || !got.FullText {
+	if got.Body != extracted || got.ExtractedHTML != extractedHTML || !got.FullText || !got.HTMLChecked {
 		t.Fatalf("URL mismatch changed item: %+v", got)
 	}
 
 	checked := sample("checked", t1)
 	checked.Body = "short summary"
 	s.Upsert([]model.Item{checked})
-	if !s.SetExtractedText("rss:checked", checked.URL, "short summary", false, true) {
+	if !s.SetExtractedText("rss:checked", checked.URL, "short summary", "", false, true, true) {
 		t.Fatal("SetExtractedText did not record checked marker")
 	}
 	checkedUpdate := sample("checked", t1)
@@ -135,7 +136,7 @@ func TestSetExtractedTextPreservesSyncedFields(t *testing.T) {
 			checkedGot = it
 		}
 	}
-	if checkedGot.Body != "updated short summary" || checkedGot.FullText || !checkedGot.FullTextChecked {
+	if checkedGot.Body != "updated short summary" || checkedGot.FullText || !checkedGot.FullTextChecked || !checkedGot.HTMLChecked {
 		t.Fatalf("checked marker lost or summary not refreshed: %+v", checkedGot)
 	}
 }

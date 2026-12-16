@@ -33,8 +33,8 @@ import (
 func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
 		autoRSSOnLaunch = false
-		fetchRSSArticleText = func(context.Context, string) (string, error) {
-			return "", errors.New("rss article fetch disabled in tests")
+		fetchRSSArticle = func(context.Context, string) (rss.ExtractedArticle, error) {
+			return rss.ExtractedArticle{}, errors.New("rss article fetch disabled in tests")
 		}
 		os.Setenv("RAINDROP_TOKEN", "")
 		os.Setenv("COLLECT_TELEGRAM_EXPORT", "")
@@ -2913,18 +2913,19 @@ func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 }
 
 func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
-	orig := fetchRSSArticleText
+	orig := fetchRSSArticle
 	rawURL := "https://blog.ui.com/article/introducing-unifi-remote"
 	extracted := "Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.\n\nFirst full paragraph of the linked article with enough detail to render in the detail pane.\n\nSecond full paragraph of the linked article with more detail than the feed stub."
+	articleHTML := "<p>Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.</p><p>First full paragraph of the linked article with enough detail to render in the detail pane.</p><p>Second full paragraph of the linked article with more detail than the feed stub.</p>"
 	var mu sync.Mutex
 	var calls []string
-	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
 		mu.Lock()
 		calls = append(calls, raw)
 		mu.Unlock()
-		return extracted, nil
+		return rss.ExtractedArticle{Text: extracted, HTML: articleHTML}, nil
 	}
-	t.Cleanup(func() { fetchRSSArticleText = orig })
+	t.Cleanup(func() { fetchRSSArticle = orig })
 
 	var dataDir string
 	root := func(cx *core.Scope) core.Node {
@@ -2973,8 +2974,8 @@ func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
 			got = it
 		}
 	}
-	if got.Body != extracted || !got.FullText {
-		t.Fatalf("stored body/full_text = %q / %v", got.Body, got.FullText)
+	if got.Body != extracted || got.ExtractedHTML != articleHTML || !got.FullText {
+		t.Fatalf("stored body/html/full_text = %q / %q / %v", got.Body, got.ExtractedHTML, got.FullText)
 	}
 	if !got.Starred || !got.Unread {
 		t.Fatalf("local state lost: starred=%v unread=%v", got.Starred, got.Unread)
@@ -2982,14 +2983,14 @@ func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
 }
 
 func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
-	orig := fetchRSSArticleText
+	orig := fetchRSSArticle
 	extracted := "First extracted paragraph with enough linked article text to replace the feed stub.\n\nSecond extracted paragraph."
 	var articleCalls atomic.Int32
-	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
 		articleCalls.Add(1)
-		return extracted, nil
+		return rss.ExtractedArticle{Text: extracted, HTML: "<p>First extracted paragraph with enough linked article text to replace the feed stub.</p><p>Second extracted paragraph.</p>"}, nil
 	}
-	t.Cleanup(func() { fetchRSSArticleText = orig })
+	t.Cleanup(func() { fetchRSSArticle = orig })
 
 	var feedVersion atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3068,14 +3069,14 @@ func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
 }
 
 func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
-	orig := fetchRSSArticleText
+	orig := fetchRSSArticle
 	extracted := "Extracted linked article body with enough detail to replace the feed summary.\n\nSecond paragraph."
 	var articleCalls atomic.Int32
-	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
 		articleCalls.Add(1)
-		return extracted, nil
+		return rss.ExtractedArticle{Text: extracted, HTML: "<p>Extracted linked article body with enough detail to replace the feed summary.</p><p>Second paragraph.</p>"}, nil
 	}
-	t.Cleanup(func() { fetchRSSArticleText = orig })
+	t.Cleanup(func() { fetchRSSArticle = orig })
 
 	total := rssEnrichBatch + 5
 	var dataDir string
@@ -3125,19 +3126,19 @@ func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
 }
 
 func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
-	orig := fetchRSSArticleText
+	orig := fetchRSSArticle
 	var failMode atomic.Bool
 	failMode.Store(true)
 	var calls atomic.Int32
 	extracted := "Recovered article body with enough linked text to replace the feed summary.\n\nSecond paragraph."
-	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
 		calls.Add(1)
 		if failMode.Load() {
-			return "", errors.New("temporary failure")
+			return rss.ExtractedArticle{}, errors.New("temporary failure")
 		}
-		return extracted, nil
+		return rss.ExtractedArticle{Text: extracted, HTML: "<p>Recovered article body with enough linked text to replace the feed summary.</p><p>Second paragraph.</p>"}, nil
 	}
-	t.Cleanup(func() { fetchRSSArticleText = orig })
+	t.Cleanup(func() { fetchRSSArticle = orig })
 
 	seedSettings := func(dataDir string) {
 		_ = os.MkdirAll(dataDir, 0o755)
@@ -3210,5 +3211,90 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("article calls = %d, want 2 (one failed session + one retry)", calls.Load())
+	}
+}
+
+func TestRSSDetailRendersSanitizedHTMLInWebView(t *testing.T) {
+	bodyHTML := `<p>Rich body paragraph with <a href="https://example.com/next">link</a>.</p><img src="https://example.com/cover.png" alt="cover">`
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRSS, ExternalID: "rich-1", Kind: model.KindArticle,
+				Title: "Rich Story", Body: "Rich body paragraph with link.",
+				ContentHTML: bodyHTML, URL: "https://example.com/story", Unread: true,
+				SavedAt: time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, HasWebView: true}),
+	)
+	waitText(t, app, "Rich Story")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:articleWebView") })
+	web := app.Find("id:articleWebView").Web
+	if !strings.Contains(web.Source.HTML, "Rich body paragraph with") ||
+		!strings.Contains(web.Source.HTML, "https://example.com/cover.png") ||
+		!strings.Contains(web.Source.HTML, "collect-link-card") {
+		t.Fatalf("webview HTML missing rich content: %s", web.Source.HTML)
+	}
+	if web.Source.BaseURL != "https://example.com/story" {
+		t.Fatalf("webview base URL = %q", web.Source.BaseURL)
+	}
+	if !strings.Contains(web.InjectedJavaScript, "collect-link:") {
+		t.Fatalf("webview missing link interceptor: %s", web.InjectedJavaScript)
+	}
+	app.PostMessage("id:articleWebView", "collect-link:https://example.com/next")
+	app.WaitUntil(3*time.Second, func() bool {
+		return len(app.OpenedURLs) == 1 && app.OpenedURLs[0] == "https://example.com/next"
+	})
+	app.PostMessage("id:articleWebView", "collect-link:javascript:alert(1)")
+	app.Settle()
+	if len(app.OpenedURLs) != 1 {
+		t.Fatalf("unsafe link opened: %v", app.OpenedURLs)
+	}
+}
+
+func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
+	orig := fetchRSSArticle
+	extractedText := "Extracted rich body with enough linked article text to replace the feed summary.\n\nSecond paragraph."
+	extractedHTML := `<p>Extracted rich body with enough linked article text to replace the feed summary.</p><p>Second paragraph.</p><img src="https://example.com/p.png" alt="p">`
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
+		return rss.ExtractedArticle{Text: extractedText, HTML: extractedHTML}, nil
+	}
+	t.Cleanup(func() { fetchRSSArticle = orig })
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRSS, ExternalID: "enrich-rich", Kind: model.KindArticle,
+				Title: "Enriched Rich Story", Body: "short feed summary",
+				URL: "https://example.com/rich", Unread: true,
+				SavedAt: time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC),
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, HasWebView: true}),
+	)
+	waitText(t, app, "Enriched Rich Story")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:articleWebView") })
+	web := app.Find("id:articleWebView").Web
+	if !strings.Contains(web.Source.HTML, "Extracted rich body with enough linked article text") ||
+		!strings.Contains(web.Source.HTML, "https://example.com/p.png") {
+		t.Fatalf("webview did not switch to extracted HTML: %s", web.Source.HTML)
 	}
 }

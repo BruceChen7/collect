@@ -135,12 +135,18 @@ func View(cx *core.Scope, p Props) core.Node {
 						core.View{StyleFunc: func() core.Style {
 							return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 						}},
-						core.Scroll{
-							Style: kit.FillStyle,
-							Children: []core.Node{
-								detailBody(cx, p),
-							},
-						},
+						core.Dynamic(func(*core.Scope) core.Node {
+							it := sel()
+							if it != nil && cx.Env().HasWebView() && richBodyHTML(it) != "" {
+								return richDetail(cx, p)
+							}
+							return core.Scroll{
+								Style: kit.FillStyle,
+								Children: []core.Node{
+									detailBody(cx, p),
+								},
+							}
+						}),
 					)
 				},
 			},
@@ -175,18 +181,10 @@ func mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
 	})
 }
 
-func detailBody(cx *core.Scope, p Props) core.Node {
+func detailHeaderNodes(cx *core.Scope, p Props) []core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := p.Selected
-	paragraphs := func() []string {
-		it := sel()
-		if it == nil || strings.TrimSpace(it.Body) == "" {
-			return nil
-		}
-		return kit.DetailParagraphs(it.Title, it.URL, it.Body)
-	}
-
-	return kit.Col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14},
+	return []core.Node{
 		kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter},
 			core.Show{
 				When: func() bool { return sel() != nil },
@@ -242,7 +240,64 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 			parts = append(parts, "收藏于 "+kit.FmtFull(it.SavedAt))
 			return strings.Join(parts, " · ")
 		}, 12.5, core.FontWeightNormal, colors.Muted),
+	}
+}
 
+func richDetail(cx *core.Scope, p Props) core.Node {
+	sel := p.Selected
+	return kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
+		kit.Col(core.Style{Padding: core.Symmetric(16, 30), Gap: 10}, detailHeaderNodes(cx, p)...),
+		core.WebView{
+			TestID: "articleWebView",
+			LabelFunc: func() string {
+				if it := sel(); it != nil {
+					return it.Title
+				}
+				return ""
+			},
+			Style:              kit.FillStyle,
+			InjectedJavaScript: articleLinkScript,
+			SourceFunc: func() core.WebSource {
+				it := sel()
+				if it == nil {
+					return core.WebHTML("", "")
+				}
+				return core.WebHTML(buildRichDocument(it, richBodyHTML(it), cx.Palette(), p.Compact), it.URL)
+			},
+			OnMessage: func(msg string) {
+				raw, ok := strings.CutPrefix(msg, "collect-link:")
+				if !ok {
+					return
+				}
+				openArticleLink(cx, raw)
+			},
+			OnOpenWindow: func(req core.WebWindowRequest) {
+				openArticleLink(cx, req.URL)
+			},
+		},
+	)
+}
+
+func openArticleLink(cx *core.Scope, raw string) {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "mailto:") {
+		cx.OpenURL(raw, func(bool) {})
+	}
+}
+
+func detailBody(cx *core.Scope, p Props) core.Node {
+	colors := ui.ColorsOf(cx)
+	sel := p.Selected
+	paragraphs := func() []string {
+		it := sel()
+		if it == nil || strings.TrimSpace(it.Body) == "" {
+			return nil
+		}
+		return kit.DetailParagraphs(it.Title, it.URL, it.Body)
+	}
+
+	nodes := detailHeaderNodes(cx, p)
+	nodes = append(nodes,
 		core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 			return core.Text{
 				ContentFunc: func() string { return item() },
@@ -436,6 +491,7 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		),
 		core.View{Style: core.Style{Height: core.Pt(24)}},
 	)
+	return kit.Col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14}, nodes...)
 }
 
 func provRow(cx *core.Scope, label string, value func() string) core.Node {

@@ -74,13 +74,23 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		if pos, ok := s.index[it.Key()]; ok {
 			old := s.items[pos]
 			it.Starred, it.Unread, it.ArchivedAt = old.Starred, old.Unread, old.ArchivedAt
-			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) && !it.FullText {
-				if old.FullText {
-					it.Body = old.Body
-					it.FullText = true
+			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) {
+				if !it.FullText {
+					if old.FullText {
+						it.Body = old.Body
+						it.FullText = true
+						if old.ExtractedHTML != "" {
+							it.ExtractedHTML = old.ExtractedHTML
+						} else if old.ContentHTML != "" {
+							it.ContentHTML = old.ContentHTML
+						}
+					}
+					if old.FullTextChecked {
+						it.FullTextChecked = true
+					}
 				}
-				if old.FullTextChecked {
-					it.FullTextChecked = true
+				if old.HTMLChecked && !it.HTMLChecked {
+					it.HTMLChecked = true
 				}
 			}
 			for i := range it.Media {
@@ -132,7 +142,7 @@ func (s *Store) SetArchived(key string, archived bool) bool {
 
 // SetExtractedText records extracted article fields without overwriting fields
 // refreshed by sync, provided the item URL is unchanged.
-func (s *Store) SetExtractedText(key, rawURL, body string, fullText, fullTextChecked bool) bool {
+func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullText, fullTextChecked, htmlChecked bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pos, ok := s.index[key]
@@ -144,13 +154,22 @@ func (s *Store) SetExtractedText(key, rawURL, body string, fullText, fullTextChe
 		body = it.Body
 		fullText = true
 		fullTextChecked = fullTextChecked || it.FullTextChecked
+		if it.ExtractedHTML != "" {
+			extractedHTML = it.ExtractedHTML
+		}
 	}
-	if it.Body == body && it.FullText == fullText && it.FullTextChecked == fullTextChecked {
+	if extractedHTML == "" && !fullText {
+		extractedHTML = it.ExtractedHTML
+	}
+	htmlChecked = htmlChecked || it.HTMLChecked
+	if it.Body == body && it.ExtractedHTML == extractedHTML && it.FullText == fullText && it.FullTextChecked == fullTextChecked && it.HTMLChecked == htmlChecked {
 		return false
 	}
 	it.Body = body
+	it.ExtractedHTML = extractedHTML
 	it.FullText = fullText
 	it.FullTextChecked = fullTextChecked
+	it.HTMLChecked = htmlChecked
 	_ = s.saveLocked()
 	return true
 }

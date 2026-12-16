@@ -225,3 +225,41 @@ func TestParseFeedEmptyContentMarkupFallsBackToSummary(t *testing.T) {
 		t.Fatalf("json image-only content item = %+v", js[0])
 	}
 }
+
+func TestParseFeedStoresSanitizedContentHTML(t *testing.T) {
+	rssDoc := `<rss version="2.0"><channel><title>F</title><item>` +
+		`<title>Item</title><link>/post</link><guid>g1</guid>` +
+		`<description><![CDATA[<p onclick="x">Summary <a href="/more">more</a></p><img data-src="/pic.png" onerror="x"><script>evil()</script>]]></description>` +
+		`</item></channel></rss>`
+	items, err := ParseFeed([]byte(rssDoc), "", "https://example.com/feed.xml")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%+v err=%v", items, err)
+	}
+	it := items[0]
+	if it.URL != "https://example.com/post" || it.Body != "Summary more" || it.FullText {
+		t.Fatalf("item text fields = %+v", it)
+	}
+	for _, want := range []string{
+		`href="https://example.com/more"`,
+		`src="https://example.com/pic.png"`,
+		`referrerpolicy="no-referrer"`,
+	} {
+		if !strings.Contains(it.ContentHTML, want) {
+			t.Errorf("ContentHTML missing %q: %s", want, it.ContentHTML)
+		}
+	}
+	for _, bad := range []string{"script", "evil()", "onclick", "onerror"} {
+		if strings.Contains(it.ContentHTML, bad) {
+			t.Errorf("ContentHTML kept %q: %s", bad, it.ContentHTML)
+		}
+	}
+
+	jsonFeed := `{"title":"J","items":[{"id":"1","url":"https://example.com/j","title":"J","content_text":"Plain <text> body"}]}`
+	jsonItems, err := ParseFeed([]byte(jsonFeed), "", "")
+	if err != nil || len(jsonItems) != 1 {
+		t.Fatalf("json items=%+v err=%v", jsonItems, err)
+	}
+	if jsonItems[0].Body != "Plain <text> body" || !jsonItems[0].FullText || jsonItems[0].ContentHTML != "<p>Plain &lt;text&gt; body</p>" {
+		t.Fatalf("json content text item = %+v", jsonItems[0])
+	}
+}
