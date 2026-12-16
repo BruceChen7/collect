@@ -17,6 +17,7 @@ func (a *app) selectKey(key string) {
 	a.detailOpen.Set(true)
 	a.st.MarkRead(key)
 	a.refresh()
+	a.startRSSEnrichment()
 }
 
 func (a *app) moveSelection(delta int) {

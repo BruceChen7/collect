@@ -80,6 +80,8 @@ type app struct {
 	tgPrefetchBusy   bool
 	xPreviewBusy     bool
 	xPreviewTried    map[string]bool
+	rssEnrichBusy    bool
+	rssEnrichTried   map[string]bool
 	rssLastSync      time.Time
 	rssIntervalDraft *core.Signal[string]
 	busyRaindrop     *core.Signal[bool]
@@ -263,6 +265,7 @@ func Root(cx *core.Scope) core.Node {
 	a.refreshTokenState()
 	a.refreshTelegramState()
 	a.startXPreviewEnrichment()
+	a.startRSSEnrichment()
 	if it := a.selected.Get(); it != nil {
 		a.maybeDownloadTelegramThumb(*it)
 	}

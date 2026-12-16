@@ -58,22 +58,24 @@ type Media struct {
 // Item is one collected thing. ExternalID is unique within Source and is the
 // dedup key across syncs; Raw keeps the source payload for re-mapping later.
 type Item struct {
-	Source     Source          `json:"source"`
-	ExternalID string          `json:"external_id"`
-	Kind       Kind            `json:"kind"`
-	Title      string          `json:"title"`
-	Body       string          `json:"body"`
-	URL        string          `json:"url,omitempty"`
-	Author     string          `json:"author,omitempty"`
-	Media      []Media         `json:"media,omitempty"`
-	Tags       []string        `json:"tags,omitempty"`
-	Container  string          `json:"container,omitempty"` // Raindrop collection, RSS feed name, Telegram Saved
-	Starred    bool            `json:"starred"`
-	Unread     bool            `json:"unread"`
-	ArchivedAt *time.Time      `json:"archived_at,omitempty"`
-	SavedAt    time.Time       `json:"saved_at"`
-	SyncedAt   time.Time       `json:"synced_at"`
-	Raw        json.RawMessage `json:"raw,omitempty"`
+	Source          Source          `json:"source"`
+	ExternalID      string          `json:"external_id"`
+	Kind            Kind            `json:"kind"`
+	Title           string          `json:"title"`
+	Body            string          `json:"body"`
+	FullText        bool            `json:"full_text,omitempty"`
+	FullTextChecked bool            `json:"full_text_checked,omitempty"`
+	URL             string          `json:"url,omitempty"`
+	Author          string          `json:"author,omitempty"`
+	Media           []Media         `json:"media,omitempty"`
+	Tags            []string        `json:"tags,omitempty"`
+	Container       string          `json:"container,omitempty"` // Raindrop collection, RSS feed name, Telegram Saved
+	Starred         bool            `json:"starred"`
+	Unread          bool            `json:"unread"`
+	ArchivedAt      *time.Time      `json:"archived_at,omitempty"`
+	SavedAt         time.Time       `json:"saved_at"`
+	SyncedAt        time.Time       `json:"synced_at"`
+	Raw             json.RawMessage `json:"raw,omitempty"`
 }
 
 // Key is the global identity of an item.

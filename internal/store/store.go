@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,7 +63,8 @@ func (s *Store) Items() []model.Item {
 }
 
 // Upsert merges incoming items by Key. Local state (Starred, Unread,
-// ArchivedAt) always wins over the incoming copy; content fields refresh.
+// ArchivedAt) always wins over the incoming copy; content fields refresh,
+// except extracted full-text state survives summary-only refreshes.
 // It returns how many items were newly added.
 func (s *Store) Upsert(incoming []model.Item) int {
 	s.mu.Lock()
@@ -72,6 +74,15 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		if pos, ok := s.index[it.Key()]; ok {
 			old := s.items[pos]
 			it.Starred, it.Unread, it.ArchivedAt = old.Starred, old.Unread, old.ArchivedAt
+			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) && !it.FullText {
+				if old.FullText {
+					it.Body = old.Body
+					it.FullText = true
+				}
+				if old.FullTextChecked {
+					it.FullTextChecked = true
+				}
+			}
 			for i := range it.Media {
 				if it.Media[i].LocalPath == "" && i < len(old.Media) && old.Media[i].LocalPath != "" {
 					it.Media[i].LocalPath = old.Media[i].LocalPath
@@ -117,6 +128,31 @@ func (s *Store) SetArchived(key string, archived bool) bool {
 	}
 	_ = s.saveLocked()
 	return archived
+}
+
+// SetExtractedText records extracted article fields without overwriting fields
+// refreshed by sync, provided the item URL is unchanged.
+func (s *Store) SetExtractedText(key, rawURL, body string, fullText, fullTextChecked bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pos, ok := s.index[key]
+	if !ok || strings.TrimSpace(s.items[pos].URL) != strings.TrimSpace(rawURL) {
+		return false
+	}
+	it := &s.items[pos]
+	if it.FullText && !fullText {
+		body = it.Body
+		fullText = true
+		fullTextChecked = fullTextChecked || it.FullTextChecked
+	}
+	if it.Body == body && it.FullText == fullText && it.FullTextChecked == fullTextChecked {
+		return false
+	}
+	it.Body = body
+	it.FullText = fullText
+	it.FullTextChecked = fullTextChecked
+	_ = s.saveLocked()
+	return true
 }
 
 // SetMediaLocalPath records a downloaded first-media local path. Reports whether the item exists.

@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const rssDesc = "本地轮询订阅源；摘要过短的条目会自动抓取原文并抽取全文。"
+const rssDesc = "本地轮询订阅源；仅提供摘要的条目会自动抓取原文并抽取全文。"
 
 func rssBody(cx *core.Scope, pg page) core.Node {
 	p := pg.p

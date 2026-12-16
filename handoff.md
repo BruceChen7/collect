@@ -12,7 +12,7 @@
 
 - 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 87/87 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
-- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；媒体内联预览（Raindrop cover / Telegram 缩略图自动下载）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次、可设定时轮询；摘要过短的条目自动抽全文）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
+- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；媒体内联预览（Raindrop cover / Telegram 缩略图自动下载）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次、可设定时轮询；仅提供摘要的条目后台抽全文并保留已抽正文）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工程：`Makefile`（`make fmt` 全仓 gofmt、`make package` 双端打包到 `dist/`）；mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
 
 ### 在线升级（已完成，2026-12-16）
@@ -65,11 +65,11 @@
 
 验证：`nsgo check` 通过；`nsgo test` 62/62（原新增 5 例：`BuildOPML` 往返含 `&`/引号转义、订阅添加→落盘→删除、httptest ETag「一同步落盘、二同步带 `If-None-Match` 且 304 新增 0」——nsgotest 无同 DataDir 重启选项故未做真重启、OPML 假选择器导入含嵌套分组、假保存器导出往返；既有 settings 往返/合并用例扩到 Feeds 字段。审查修复后另增 8 例并扩展 ETag/OPML 用例：已播种空列表不复活、未播种仅合并缺失默认订阅、无效/重复添加反馈、聚焦输入框时 s/j/k 不触发快捷键、Last-Modified 持久化与条件请求、失败时保留旧校验器、自动启动静默完成不打扰状态但部分失败仍提醒、部分失败仍导入好订阅、拉取中删除订阅不复活、Temporary OPML 导入重复/无效计数与标题修剪；全量连跑两次无 flake）；`nsgo test -target macos -run TestScreenshot` 4/4 产出并已目检（桌面/移动设置页 RSS 区块在滚动区内、footer 可见）；Android APK 构建成功（8.3 MB）。
 
-### P1-2 RSS 全文抽取 ✅ 已完成
+### P1-2 RSS 全文抽取 ✅ 已完成（后台补齐版）
 
-已实现（`internal/sources/rss.go`）：选型 `go-shiori/go-readability`（纯 Go，Android arm64 构建验证通过）；`RSS.ExtractFullText` 开启时，`Fetch` 对正文 <600 字节且 URL 为 http(s) 的条目（每源至多 10 条）逐条抓原文、readability 抽文，抽取文本长于摘要才替换 `Body`，失败静默保留摘要；已有全文（`content:encoded`）的条目不抓。同步路径默认开启。
+已实现（`internal/sources/rss/article.go` + `internal/app/rssenrich.go`）：抽取库用 `codeberg.org/readeck/go-readability/v2`（原 `go-shiori/go-readability` 已归档废弃）；`rss.ArticleExtractor` 走 SSRF 防护抓链接页；RSS/Atom/JSON Feed 中仅提供摘要/元信息的条目（未带 `content:encoded` / Atom `<content>` / JSON `content_html|content_text`）在启动、同步、选中时后台并发 4 路补齐，每批 30 条并自动续批，15s/条超时；抽取正文长于现有摘要才替换并落 `full_text`，成功但更短时落 `full_text_checked` 防止重复抓取；`content:encoded` 等 feed 原生全文直接保留并随轮询刷新，摘要刷新不覆盖已抽正文；相对链接按 feed 地址解析；HN 摘要里的 `Article URL:` 作为抽取目标回退。
 
-验证：新增 httptest 全文集成用例（短摘要条目抽到全文段落、长正文条目零请求且内容不变）、定时到期纯函数与间隔保存落盘用例，全量 87/87。
+验证：`internal/sources/rss` 覆盖段落提取、SSRF 拦截、非 HTML/失败拒绝、相对链接与 JSON summary；`internal/app` 覆盖存量条目启动补齐、新条目同步补齐、轮询保留全文、超过 30 条续批、失败跨会话重试；全量 128+ 测试通过。
 
 ### P1-3 X（Twitter）收藏适配器
 

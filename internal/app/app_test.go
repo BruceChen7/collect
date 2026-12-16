@@ -33,6 +33,9 @@ import (
 func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
 		autoRSSOnLaunch = false
+		fetchRSSArticleText = func(context.Context, string) (string, error) {
+			return "", errors.New("rss article fetch disabled in tests")
+		}
 		os.Setenv("RAINDROP_TOKEN", "")
 		os.Setenv("COLLECT_TELEGRAM_EXPORT", "")
 		return m.Run()
@@ -2870,5 +2873,306 @@ func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 	}
 	if !got.Starred || !got.Unread {
 		t.Fatalf("local state lost: starred=%v unread=%v", got.Starred, got.Unread)
+	}
+}
+
+func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
+	orig := fetchRSSArticleText
+	rawURL := "https://blog.ui.com/article/introducing-unifi-remote"
+	extracted := "Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.\n\nFirst full paragraph of the linked article with enough detail to render in the detail pane.\n\nSecond full paragraph of the linked article with more detail than the feed stub."
+	var mu sync.Mutex
+	var calls []string
+	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+		mu.Lock()
+		calls = append(calls, raw)
+		mu.Unlock()
+		return extracted, nil
+	}
+	t.Cleanup(func() { fetchRSSArticleText = orig })
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRSS, ExternalID: "https://news.ycombinator.com/item?id=50918356",
+				Kind: model.KindArticle, Title: "Ubiquiti Introduces UniFi Remote and Hardware KVM",
+				Body:      "Article URL: " + rawURL + " Comments URL: https://news.ycombinator.com/item?id=50918356 Points: 73 # Comments: 31",
+				URL:       rawURL,
+				Container: "Hacker News", Unread: true, Starred: true,
+				SavedAt:  time.Date(2026, 12, 16, 12, 2, 0, 0, time.UTC),
+				SyncedAt: time.Date(2026, 12, 16, 22, 40, 0, 0, time.UTC),
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "Ubiquiti Introduces UniFi Remote and Hardware KVM")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.") &&
+			app.Exists("text:First full paragraph of the linked article with enough detail to render in the detail pane.") &&
+			app.Exists("text:Second full paragraph of the linked article with more detail than the feed stub.")
+	})
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 1 || gotCalls[0] != rawURL {
+		t.Fatalf("article fetch calls = %v, want [%s]", gotCalls, rawURL)
+	}
+	st, err := store.Open(filepath.Join(dataDir, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.Item
+	for _, it := range st.Items() {
+		if it.Key() == "rss:https://news.ycombinator.com/item?id=50918356" {
+			got = it
+		}
+	}
+	if got.Body != extracted || !got.FullText {
+		t.Fatalf("stored body/full_text = %q / %v", got.Body, got.FullText)
+	}
+	if !got.Starred || !got.Unread {
+		t.Fatalf("local state lost: starred=%v unread=%v", got.Starred, got.Unread)
+	}
+}
+
+func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
+	orig := fetchRSSArticleText
+	extracted := "First extracted paragraph with enough linked article text to replace the feed stub.\n\nSecond extracted paragraph."
+	var articleCalls atomic.Int32
+	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+		articleCalls.Add(1)
+		return extracted, nil
+	}
+	t.Cleanup(func() { fetchRSSArticleText = orig })
+
+	var feedVersion atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := feedVersion.Load()
+		title := "HN Story"
+		if v > 0 {
+			title = "HN Story Updated"
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Header().Set("ETag", fmt.Sprintf(`"v%d"`, v))
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>HN Feed</title>`+
+			`<item><title>%s</title><link>http://%s/article</link><guid>story-1</guid><pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate>`+
+			`<description>Article URL: http://%s/article Points: 73</description></item></channel></rss>`, title, r.Host, r.Host)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
+				Title: "既存条目", Body: "x", Unread: true,
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "HN Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+
+	app.Press("text:同步 RSS（本地轮询）")
+	waitText(t, app, "HN Story")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:First extracted paragraph with enough linked article text to replace the feed stub.")
+	})
+	if articleCalls.Load() != 1 {
+		t.Fatalf("article calls after first sync = %d, want 1", articleCalls.Load())
+	}
+	waitText(t, app, "RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。")
+	app.Press("text:HN Story")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:First extracted paragraph with enough linked article text to replace the feed stub.") &&
+			app.Exists("text:Second extracted paragraph.")
+	})
+
+	feedVersion.Store(1)
+	app.Press("text:同步 RSS（本地轮询）")
+	waitText(t, app, "RSS 轮询完成：抓到 1 条，新增 0 条（无新内容时为 0）。")
+	waitText(t, app, "HN Story Updated")
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		for _, it := range st.Items() {
+			if it.Key() == "rss:story-1" {
+				return it.Title == "HN Story Updated" && it.Body == extracted && it.FullText
+			}
+		}
+		return false
+	})
+	if articleCalls.Load() != 1 {
+		t.Fatalf("article calls after summary-only poll = %d, want 1", articleCalls.Load())
+	}
+}
+
+func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
+	orig := fetchRSSArticleText
+	extracted := "Extracted linked article body with enough detail to replace the feed summary.\n\nSecond paragraph."
+	var articleCalls atomic.Int32
+	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+		articleCalls.Add(1)
+		return extracted, nil
+	}
+	t.Cleanup(func() { fetchRSSArticleText = orig })
+
+	total := rssEnrichBatch + 5
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			items := make([]model.Item, 0, total)
+			base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+			for i := 0; i < total; i++ {
+				items = append(items, model.Item{
+					Source: model.SourceRSS, ExternalID: fmt.Sprintf("story-%02d", i),
+					Kind: model.KindArticle, Title: fmt.Sprintf("Story %02d", i),
+					Body: "short feed summary", URL: fmt.Sprintf("https://example.com/story-%02d", i),
+					Unread: true, SavedAt: base.Add(-time.Duration(i) * time.Minute),
+				})
+			}
+			st.Upsert(items)
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	app.WaitUntil(5*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		full := 0
+		for _, it := range st.Items() {
+			if it.FullText && it.Body == extracted {
+				full++
+			}
+		}
+		return full == total
+	})
+	if got := articleCalls.Load(); got != int32(total) {
+		t.Fatalf("article fetch calls = %d, want %d", got, total)
+	}
+}
+
+func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
+	orig := fetchRSSArticleText
+	var failMode atomic.Bool
+	failMode.Store(true)
+	var calls atomic.Int32
+	extracted := "Recovered article body with enough linked text to replace the feed summary.\n\nSecond paragraph."
+	fetchRSSArticleText = func(_ context.Context, raw string) (string, error) {
+		calls.Add(1)
+		if failMode.Load() {
+			return "", errors.New("temporary failure")
+		}
+		return extracted, nil
+	}
+	t.Cleanup(func() { fetchRSSArticleText = orig })
+
+	seedSettings := func(dataDir string) {
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+	}
+	seedItem := model.Item{
+		Source: model.SourceRSS, ExternalID: "retry-1", Kind: model.KindArticle,
+		Title: "Retry Story", Body: "short feed summary", URL: "https://example.com/retry",
+		Unread: true, SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+	}
+	var dataDir1 string
+	firstRoot := func(cx *core.Scope) core.Node {
+		dataDir1 = cx.DataDir()
+		seedSettings(dataDir1)
+		st, _ := store.Open(filepath.Join(dataDir1, "items.json"))
+		st.Upsert([]model.Item{seedItem})
+		return Root(cx)
+	}
+	app1 := nsgotest.Start(t, firstRoot,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app1, "统一收藏箱")
+	app1.WaitUntil(3*time.Second, func() bool { return calls.Load() >= 1 })
+	if dataDir1 == "" {
+		t.Fatal("first Root wrapper did not capture DataDir")
+	}
+	persisted, err := os.ReadFile(filepath.Join(dataDir1, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedItems := filepath.Join(t.TempDir(), "items.json")
+	if err := os.WriteFile(sharedItems, persisted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	failMode.Store(false)
+	var dataDir2 string
+	secondRoot := func(cx *core.Scope) core.Node {
+		dataDir2 = cx.DataDir()
+		seedSettings(dataDir2)
+		if data, err := os.ReadFile(sharedItems); err == nil {
+			_ = os.WriteFile(filepath.Join(dataDir2, "items.json"), data, 0o600)
+		}
+		return Root(cx)
+	}
+	app2 := nsgotest.Start(t, secondRoot,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app2, "统一收藏箱")
+	app2.WaitUntil(3*time.Second, func() bool {
+		return app2.Exists("text:Recovered article body with enough linked text to replace the feed summary.")
+	})
+	if dataDir2 == "" {
+		t.Fatal("second Root wrapper did not capture DataDir")
+	}
+	st, err := store.Open(filepath.Join(dataDir2, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.Item
+	for _, it := range st.Items() {
+		if it.Key() == "rss:retry-1" {
+			got = it
+		}
+	}
+	if got.Body != extracted || !got.FullText || !got.FullTextChecked {
+		t.Fatalf("retried item = %+v", got)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("article calls = %d, want 2 (one failed session + one retry)", calls.Load())
 	}
 }
