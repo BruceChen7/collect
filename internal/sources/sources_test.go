@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +104,7 @@ func TestParseFeedRSSAndAtom(t *testing.T) {
 func TestRSSFetchConditional304(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == `"v1"` {
-			 w.WriteHeader(http.StatusNotModified)
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Header().Set("ETag", `"v1"`)
@@ -137,6 +138,34 @@ func TestParseOPML(t *testing.T) {
 	}
 	if len(feeds) != 2 || feeds[1].Title != "Go Blog" {
 		t.Fatalf("opml feeds wrong: %+v", feeds)
+	}
+}
+
+func TestBuildOPMLRoundTrip(t *testing.T) {
+	want := []Feed{
+		{URL: "https://example.com/feed?a=1&b=2", Title: `Tom & "Jerry" <Blog>`},
+		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
+		{URL: "https://example.com/plain.xml"},
+	}
+	data := BuildOPML(want)
+	if !strings.HasPrefix(string(data), xml.Header) {
+		t.Fatalf("opml missing xml header: %q", data[:min(60, len(data))])
+	}
+	got, err := ParseOPML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("round trip feeds = %+v, want %d", got, len(want))
+	}
+	for i := range want {
+		wantTitle := want[i].Title
+		if wantTitle == "" {
+			wantTitle = want[i].URL
+		}
+		if got[i].URL != want[i].URL || got[i].Title != wantTitle {
+			t.Fatalf("feed %d = %+v, want url %q title %q", i, got[i], want[i].URL, wantTitle)
+		}
 	}
 }
 

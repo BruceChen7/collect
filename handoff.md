@@ -8,9 +8,9 @@
 
 ## 当前状态快照
 
-- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 48/48 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
+- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 62/62 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
-- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，默认 2 个订阅硬编码在 `app.go:defaultFeeds`，ETag 条件请求）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
+- 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工具链：mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
 
 ## 未做事项（按优先级）
@@ -41,13 +41,16 @@
 
 验证：`nsgo check` 通过；`nsgo test` 24/24 全绿（新增 11 例：纯解析函数、settings 文件往返含 0600 与损坏文件、填 token 落 Secrets 且新实例重播种后显示已保存、种子 token 显示与清除、环境变量生效态、关闭清除草稿、环境变量路径同步 Telegram、无 token 同步提示、桌面/移动设置截图）；macOS 真窗口截图已目检（`desktop-settings`、`mobile-settings`）；Android APK 构建成功（5.3 MB）。真机钥匙串读写未验（本机无 Android 设备在连；逻辑层以 `nsgotest` MemorySecrets 覆盖）。
 
-### P1-1 RSS 订阅管理界面
+### P1-1 RSS 订阅管理界面 ✅ 已完成（2026-12-16 本地，未提交；定时轮询未做，见下）
 
-现状：订阅硬编码 2 条（HN、NSGo Releases）；`ParseOPML` 已实现但没有 UI 入口；轮询只在点同步时发生，校验器（ETag）只存内存，重启丢失（只是多拉一次，无数据错误）。
+已实现（`settings.go` + `app.go` 同步重构 + `internal/sources/rss.go` 的 `BuildOPML`）：
 
-要做：订阅列表持久化（Feed 集合进 store 或独立小 JSON：URL/Title/ETag/LastModified/lastPolledAt/interval）；添加/删除订阅 UI；OPML 导入/导出（移动端走文件选择器）；桌面端打开时自动轮询 + 可选定时（Android 后台轮询尽力而为，见下「已知边界」）。
+- 订阅持久化：`feedSettings{url,title,etag,last_modified}` 进 `settings.json` 的 `feeds`，`feeds_seeded` 标记首次播种（默认 HN + NSGo Releases 从 `defaultFeeds` 转换，启动时同步小写合并写、失败并入既有加载失败反馈且内存仍按默认订阅继续）；`feedsSig` 信号镜像 `cfg.Feeds`；所有写走既有 `updateSettings` 合并（按 URL 更新校验器/增删、保留其它字段）；
+- 设置页「RSS 订阅」区（Telegram 兜底之后，Dialog 内容包 `ui.ScrollView` 以免长表单溢出遮住 Footer）：条目行（标题或 URL + URL、删除按钮）、添加（URL 需 http/https + host、标题可选、按 URL 去重）、OPML 导入（`PickFiles` 取 `.opml`/`.xml`，Temporary 回调内同步读、非临时 goroutine 读文件，`ParseOPML` 含分组嵌套，按 URL 去重并报新增/跳过数）、OPML 导出（`SaveFile` 存 `collect-subscriptions.opml`，`BuildOPML` 扁平 outline + `encoding/xml` 转义）；关闭设置页清添加草稿；
+- 同步：引擎线程快照 `feedsSig`（空订阅/同步中各给明确反馈，`rssBusy` 防重入）、goroutine 用 30s `http.Client` 逐 feed 45s 超时上下文拉取、成功才把校验器写回 `settings.json`（失败保留旧校验器）、反馈含抓到/新增数与失败订阅数、校验器落盘失败追加警告；内存 `feedState` 已删；
+- 自动轮询：打开 App 时 `syncRSS` 一次（`autoRSSOnLaunch`，测试恒关）；手动同步按钮保留。**定时轮询未做**（只做启动轮询，Android 后台尽力而为见「已知边界」）。
 
-验收：导入一份 OPML（含分组嵌套）→ 订阅落库 → 同步后条目按 feed 名进统一列表；重启后 ETag 生效（第二次同步 304 不重复入库）。
+验证：`nsgo check` 通过；`nsgo test` 62/62（原新增 5 例：`BuildOPML` 往返含 `&`/引号转义、订阅添加→落盘→删除、httptest ETag「一同步落盘、二同步带 `If-None-Match` 且 304 新增 0」——nsgotest 无同 DataDir 重启选项故未做真重启、OPML 假选择器导入含嵌套分组、假保存器导出往返；既有 settings 往返/合并用例扩到 Feeds 字段。审查修复后另增 8 例并扩展 ETag/OPML 用例：已播种空列表不复活、未播种仅合并缺失默认订阅、无效/重复添加反馈、聚焦输入框时 s/j/k 不触发快捷键、Last-Modified 持久化与条件请求、失败时保留旧校验器、自动启动静默完成不打扰状态但部分失败仍提醒、部分失败仍导入好订阅、拉取中删除订阅不复活、Temporary OPML 导入重复/无效计数与标题修剪；全量连跑两次无 flake）；`nsgo test -target macos -run TestScreenshot` 4/4 产出并已目检（桌面/移动设置页 RSS 区块在滚动区内、footer 可见）；Android APK 构建成功（8.3 MB）。
 
 ### P1-2 RSS 全文抽取
 

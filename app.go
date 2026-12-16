@@ -7,10 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -68,9 +69,13 @@ type app struct {
 	filtered        *core.Memo[[]model.Item]
 	selected        *core.Memo[*model.Item]
 
-	feedMu    sync.Mutex
-	feedState map[string]*sources.Feed
+	feedsSig      *core.Signal[[]feedSettings]
+	rssURLDraft   *core.Signal[string]
+	rssTitleDraft *core.Signal[string]
+	rssBusy       bool
 }
+
+var autoRSSOnLaunch = true
 
 func Root(cx *core.Scope) core.Node {
 	cx.SetTheme(newTheme())
@@ -84,6 +89,14 @@ func Root(cx *core.Scope) core.Node {
 	}
 
 	cfg, loadErr := loadSettings(filepath.Join(cx.DataDir(), "settings.json"))
+	needsFeedSeed := !cfg.FeedsSeeded
+	if needsFeedSeed {
+		cfg.Feeds = make([]feedSettings, 0, len(defaultFeeds))
+		for _, f := range defaultFeeds {
+			cfg.Feeds = append(cfg.Feeds, feedSettingsFromSource(f))
+		}
+		cfg.FeedsSeeded = true
+	}
 
 	a := &app{
 		cx:         cx,
@@ -97,8 +110,32 @@ func Root(cx *core.Scope) core.Node {
 		detailOpen: core.NewSignal(cx, false),
 		editing:    core.NewSignal(cx, false),
 		status:     core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
-		feedState:  map[string]*sources.Feed{},
 	}
+	a.feedsSig = core.NewSignalFunc(cx, append([]feedSettings(nil), a.cfg.Feeds...), func(_, _ []feedSettings) bool { return false })
+	var feedSeedErr error
+	if needsFeedSeed {
+		feedSeedErr = a.updateSettings(func(s *settings) {
+			seen := make(map[string]bool, len(s.Feeds))
+			for _, f := range s.Feeds {
+				seen[f.URL] = true
+			}
+			for _, f := range defaultFeeds {
+				fs := feedSettingsFromSource(f)
+				if !seen[fs.URL] {
+					s.Feeds = append(s.Feeds, fs)
+					seen[fs.URL] = true
+				}
+			}
+			s.FeedsSeeded = true
+		})
+		if feedSeedErr == nil {
+			if err := a.reloadFeedsFromDisk(); err != nil {
+				feedSeedErr = err
+			}
+		}
+	}
+	a.rssURLDraft = core.NewSignal(cx, "")
+	a.rssTitleDraft = core.NewSignal(cx, "")
 	a.settingsOpen = core.NewSignal(cx, false)
 	a.settingsMsg = core.NewSignal(cx, "")
 	a.tokenDraft = core.NewSignal(cx, "")
@@ -117,10 +154,19 @@ func Root(cx *core.Scope) core.Node {
 	if a.cfg.TelegramAPIID > 0 {
 		a.tgAPIIDDraft.Set(fmt.Sprint(a.cfg.TelegramAPIID))
 	}
+	feedbackMsg := ""
 	if loadErr != nil {
-		msg := "设置文件加载失败：" + loadErr.Error() + "，已按默认设置继续。"
-		a.status.Set(msg)
-		a.settingsMsg.Set(msg)
+		feedbackMsg = "设置文件加载失败：" + loadErr.Error() + "，已按默认设置继续。"
+	}
+	if feedSeedErr != nil {
+		if feedbackMsg != "" {
+			feedbackMsg += " "
+		}
+		feedbackMsg += "订阅列表初始化失败：" + feedSeedErr.Error() + "，已按默认订阅继续。"
+	}
+	if feedbackMsg != "" {
+		a.status.Set(feedbackMsg)
+		a.settingsMsg.Set(feedbackMsg)
 	}
 	if items := st.Items(); len(items) > 0 {
 		a.sel.Set(items[0].Key())
@@ -166,6 +212,9 @@ func Root(cx *core.Scope) core.Node {
 
 	a.refreshTokenState()
 	a.refreshTelegramState()
+	if autoRSSOnLaunch {
+		a.syncRSS(true)
+	}
 
 	return core.View{
 		Style: fillStyle,
@@ -304,7 +353,7 @@ func (a *app) setStatus(s string) { a.status.Set(s) }
 
 func (a *app) syncAll() {
 	a.syncRaindrop()
-	a.syncRSS()
+	a.syncRSS(false)
 	a.syncTelegram()
 }
 
@@ -341,39 +390,95 @@ var defaultFeeds = []sources.Feed{
 	{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases"},
 }
 
-func (a *app) syncRSS() {
-	a.setStatus("正在轮询 RSS…")
+type feedValidators struct {
+	etag         string
+	lastModified string
+}
+
+func (a *app) syncRSS(auto bool) {
+	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
+	if len(snapshot) == 0 {
+		if !auto {
+			a.setFeedback("RSS 未同步：还没有订阅，在「设置」里添加或导入 OPML。")
+		}
+		return
+	}
+	if a.rssBusy {
+		if !auto {
+			a.setFeedback("RSS 同步已在进行中。")
+		}
+		return
+	}
+	a.rssBusy = true
+	if !auto {
+		a.setStatus("正在轮询 RSS…")
+	}
 	cx := a.cx
 	go func() {
-		adapter := &sources.RSS{}
+		adapter := &sources.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
 		var all []model.Item
 		var firstErr error
-		for _, f := range defaultFeeds {
-			a.feedMu.Lock()
-			state, ok := a.feedState[f.URL]
-			if !ok {
-				cp := f
-				state = &cp
-				a.feedState[f.URL] = state
-			}
-			a.feedMu.Unlock()
-			items, err := adapter.Fetch(context.Background(), state)
+		failures := 0
+		validators := map[string]feedValidators{}
+		for _, f := range snapshot {
+			state := sourceFeedFromSettings(f)
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			items, err := adapter.Fetch(ctx, &state)
+			cancel()
 			if err != nil {
+				failures++
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
+			validators[f.URL] = feedValidators{etag: state.ETag, lastModified: state.LastModified}
 			all = append(all, items...)
 		}
 		cx.Post(func() {
-			if len(all) == 0 && firstErr != nil {
-				a.setStatus("RSS 轮询失败：" + firstErr.Error())
+			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
+				a.rssBusy = false
+				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
 				return
 			}
 			added := a.st.Upsert(all)
 			a.refresh()
-			a.setStatus(fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", len(all), added))
+			msg := fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", len(all), added)
+			if failures > 0 {
+				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
+			}
+			if len(validators) == 0 {
+				a.rssBusy = false
+				if !auto || added > 0 || failures > 0 {
+					a.setFeedback(msg)
+				}
+				return
+			}
+			go func() {
+				err := a.updateSettings(func(s *settings) {
+					for i := range s.Feeds {
+						if v, ok := validators[s.Feeds[i].URL]; ok {
+							s.Feeds[i].ETag = v.etag
+							s.Feeds[i].LastModified = v.lastModified
+						}
+					}
+				})
+				cx.Post(func() {
+					a.rssBusy = false
+					persistFailed := false
+					if err != nil {
+						msg += "但校验器未持久化：" + err.Error()
+						persistFailed = true
+						_ = a.reloadFeedsFromDisk()
+					} else if rerr := a.reloadFeedsFromDisk(); rerr != nil {
+						msg += "但校验器未持久化：" + rerr.Error()
+						persistFailed = true
+					}
+					if !auto || persistFailed || added > 0 || failures > 0 {
+						a.setFeedback(msg)
+					}
+				})
+			}()
 		})
 	}()
 }

@@ -95,13 +95,13 @@ type rssDoc struct {
 	Channel struct {
 		Title string `xml:"title"`
 		Items []struct {
-			Title       string `xml:"title"`
-			Link        string `xml:"link"`
-			GUID        string `xml:"guid"`
-			Description string `xml:"description"`
-			Encoded     string `xml:"encoded"`
-			PubDate     string `xml:"pubDate"`
-			Author      string `xml:"author"`
+			Title       string   `xml:"title"`
+			Link        string   `xml:"link"`
+			GUID        string   `xml:"guid"`
+			Description string   `xml:"description"`
+			Encoded     string   `xml:"encoded"`
+			PubDate     string   `xml:"pubDate"`
+			Author      string   `xml:"author"`
 			Categories  []string `xml:"category"`
 		} `xml:"item"`
 	} `xml:"channel"`
@@ -149,13 +149,13 @@ type atomDoc struct {
 	XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
 	Title   string   `xml:"title"`
 	Entries []struct {
-		Title   string `xml:"title"`
-		ID      string `xml:"id"`
-		Summary string `xml:"summary"`
-		Content string `xml:"content"`
-		Updated string `xml:"updated"`
+		Title     string `xml:"title"`
+		ID        string `xml:"id"`
+		Summary   string `xml:"summary"`
+		Content   string `xml:"content"`
+		Updated   string `xml:"updated"`
 		Published string `xml:"published"`
-		Author  struct {
+		Author    struct {
 			Name string `xml:"name"`
 		} `xml:"author"`
 		Links []struct {
@@ -218,14 +218,14 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 	var doc struct {
 		Title string `json:"title"`
 		Items []struct {
-			ID      string `json:"id"`
-			URL     string `json:"url"`
-			Title   string `json:"title"`
-			ContentText string `json:"content_text"`
-			ContentHTML string `json:"content_html"`
-			DatePublished string `json:"date_published"`
-			Tags    []string `json:"tags"`
-			Authors []struct {
+			ID            string   `json:"id"`
+			URL           string   `json:"url"`
+			Title         string   `json:"title"`
+			ContentText   string   `json:"content_text"`
+			ContentHTML   string   `json:"content_html"`
+			DatePublished string   `json:"date_published"`
+			Tags          []string `json:"tags"`
+			Authors       []struct {
 				Name string `json:"name"`
 			} `json:"authors"`
 		} `json:"items"`
@@ -268,6 +268,45 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 		})
 	}
 	return items, nil
+}
+
+type opmlOutline struct {
+	Text    string `xml:"text,attr"`
+	Title   string `xml:"title,attr,omitempty"`
+	Type    string `xml:"type,attr"`
+	XMLURL  string `xml:"xmlUrl,attr"`
+	HTMLURL string `xml:"htmlUrl,attr,omitempty"`
+}
+
+type opmlDoc struct {
+	XMLName xml.Name `xml:"opml"`
+	Version string   `xml:"version,attr"`
+	Head    struct {
+		Title string `xml:"title"`
+	} `xml:"head"`
+	Body struct {
+		Outlines []opmlOutline `xml:"outline"`
+	} `xml:"body"`
+}
+
+func BuildOPML(feeds []Feed) []byte {
+	var doc opmlDoc
+	doc.Version = "1.0"
+	doc.Head.Title = "Collect subscriptions"
+	for _, f := range feeds {
+		title := f.Title
+		if title == "" {
+			title = f.URL
+		}
+		doc.Body.Outlines = append(doc.Body.Outlines, opmlOutline{
+			Text: title, Title: f.Title, Type: "rss", XMLURL: f.URL,
+		})
+	}
+	data, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return []byte(xml.Header)
+	}
+	return append([]byte(xml.Header), data...)
 }
 
 // ParseOPML collects every outline carrying an xmlUrl attribute, at any

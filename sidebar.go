@@ -35,15 +35,21 @@ func (a *app) sidebarView(cx *core.Scope) core.Node {
 			core.View{Style: core.Style{Height: core.Pt(10)}},
 			txt(cx, "视图", 11, core.FontWeightSemibold, colors.Faint),
 			a.navRow(cx, lucide.Inbox,
-				func() string { return fmt.Sprintf("收件箱 · %d 未读", a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() })) },
+				func() string {
+					return fmt.Sprintf("收件箱 · %d 未读", a.countWhere(func(it model.Item) bool { return it.Unread && !it.Archived() }))
+				},
 				func() bool { return a.chip.Get() == "unread" },
 				func() { a.chip.Set("unread") }),
 			a.navRow(cx, lucide.Star,
-				func() string { return fmt.Sprintf("星标 · %d", a.countWhere(func(it model.Item) bool { return it.Starred && !it.Archived() })) },
+				func() string {
+					return fmt.Sprintf("星标 · %d", a.countWhere(func(it model.Item) bool { return it.Starred && !it.Archived() }))
+				},
 				func() bool { return a.chip.Get() == "star" },
 				func() { a.chip.Set("star") }),
 			a.navRow(cx, lucide.Archive,
-				func() string { return fmt.Sprintf("已归档 · %d", a.countWhere(func(it model.Item) bool { return it.Archived() })) },
+				func() string {
+					return fmt.Sprintf("已归档 · %d", a.countWhere(func(it model.Item) bool { return it.Archived() }))
+				},
 				func() bool { return a.chip.Get() == "archived" },
 				func() { a.chip.Set("archived") }),
 
@@ -60,7 +66,7 @@ func (a *app) sidebarView(cx *core.Scope) core.Node {
 			ui.Button{Text: "同步 Raindrop", Variant: ui.ButtonSecondary, Icon: lucide.RefreshCw,
 				OnPress: a.syncRaindrop, Style: core.Style{Width: core.Pct(100)}},
 			ui.Button{Text: "同步 RSS（本地轮询）", Variant: ui.ButtonSecondary, Icon: lucide.RefreshCw,
-				OnPress: a.syncRSS, Style: core.Style{Width: core.Pct(100)}},
+				OnPress: func() { a.syncRSS(false) }, Style: core.Style{Width: core.Pct(100)}},
 			ui.Button{Text: "导入 Telegram 导出", Variant: ui.ButtonSecondary, Icon: lucide.Send,
 				OnPress: a.syncTelegram, Style: core.Style{Width: core.Pct(100)}},
 			core.View{Style: core.Style{Height: core.Pt(8)}},

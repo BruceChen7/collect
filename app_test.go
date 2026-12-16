@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,10 +28,20 @@ import (
 // TestMain gives the platform the main thread under nsgo test -target.
 func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
+		autoRSSOnLaunch = false
 		os.Setenv("RAINDROP_TOKEN", "")
 		os.Setenv("COLLECT_TELEGRAM_EXPORT", "")
 		return m.Run()
 	})
+}
+
+func hasExactText(app *nsgotest.App, text string) bool {
+	for _, s := range app.Texts() {
+		if s == text {
+			return true
+		}
+	}
+	return false
 }
 
 func waitText(t *testing.T, app *nsgotest.App, text string) {
@@ -99,7 +115,7 @@ func TestSettingsFileRoundTrip(t *testing.T) {
 	if got.TelegramExportPath != "" {
 		t.Fatalf("missing file = %+v", got)
 	}
-	want := settings{TelegramExportPath: "/tmp/telegram-export.json", TelegramAPIID: 123456, TelegramSyncCursor: 4821, TelegramSyncSeeded: true}
+	want := settings{TelegramExportPath: "/tmp/telegram-export.json", TelegramAPIID: 123456, TelegramSyncCursor: 4821, TelegramSyncSeeded: true, FeedsSeeded: true, Feeds: []feedSettings{{URL: "https://example.com/feed.xml", Title: "Example", ETag: `"v1"`, LastModified: "Mon, 02 Jan 2006 15:04:05 GMT"}, {URL: "https://hnrss.org/frontpage"}}}
 	if err := saveSettings(path, want); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +130,7 @@ func TestSettingsFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip = %+v, want %+v", got, want)
 	}
 	got, err = loadSettings(path + "-missing")
@@ -135,7 +151,7 @@ func TestSettingsFileRoundTrip(t *testing.T) {
 
 func TestUpdateSettingsMergesFreshFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := saveSettings(path, settings{TelegramExportPath: "/tmp/export.json", TelegramAPIID: 42}); err != nil {
+	if err := saveSettings(path, settings{TelegramExportPath: "/tmp/export.json", TelegramAPIID: 42, FeedsSeeded: true, Feeds: []feedSettings{{URL: "https://example.com/feed.xml", Title: "Example"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := updateSettingsFile(path, func(s *settings) {
@@ -148,8 +164,8 @@ func TestUpdateSettingsMergesFreshFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := settings{TelegramExportPath: "/tmp/export.json", TelegramAPIID: 42, TelegramSyncCursor: 99, TelegramSyncSeeded: true}
-	if got != want {
+	want := settings{TelegramExportPath: "/tmp/export.json", TelegramAPIID: 42, TelegramSyncCursor: 99, TelegramSyncSeeded: true, FeedsSeeded: true, Feeds: []feedSettings{{URL: "https://example.com/feed.xml", Title: "Example"}}}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged = %+v, want %+v", got, want)
 	}
 }
@@ -742,4 +758,615 @@ func TestTelegramBadSessionKeyShowsLoginForm(t *testing.T) {
 		s, err := loadSettings(filepath.Join(dataDir, "settings.json"))
 		return err == nil && s.TelegramAPIID == 123456
 	})
+}
+
+func feedURLPresent(feeds []feedSettings, url string) bool {
+	for _, f := range feeds {
+		if f.URL == url {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRSSSeededEmptyFeedsStayEmpty(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.FeedsSeeded && len(s.Feeds) == 0
+	})
+	app.Press("id:settingsButton")
+	waitText(t, app, "还没有订阅")
+	s, err := loadSettings(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.FeedsSeeded || len(s.Feeds) != 0 {
+		t.Fatalf("seeded empty feeds after start = %+v, want empty and seeded", s)
+	}
+}
+
+func TestRSSSeedlessFeedsMergeDefaults(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds: []feedSettings{{URL: "https://example.com/custom.xml", Title: "Custom"}},
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.FeedsSeeded && len(s.Feeds) == 3 &&
+			feedURLPresent(s.Feeds, "https://example.com/custom.xml") &&
+			feedURLPresent(s.Feeds, "https://hnrss.org/frontpage") &&
+			feedURLPresent(s.Feeds, "https://github.com/nsgo-dev/nsgo/releases.atom")
+	})
+	app.Press("id:settingsButton")
+	waitText(t, app, "3 个订阅")
+}
+
+func TestRSSFeedInvalidAndDuplicateFeedback(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.FeedsSeeded && len(s.Feeds) == 2
+	})
+
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	waitText(t, app, "2 个订阅")
+
+	app.Type("id:newFeedURL", "ftp://example.com/x")
+	app.Press("id:addFeedBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 订阅无效：请输入 http/https 订阅地址。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && len(s.Feeds) == 2
+	})
+
+	app.Clear("id:newFeedURL")
+	app.Type("id:newFeedURL", "https://hnrss.org/frontpage")
+	app.Press("id:addFeedBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已订阅过：https://hnrss.org/frontpage")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && len(s.Feeds) == 2
+	})
+}
+
+func TestRSSFeedURLFocusGuardsShortcuts(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if app.Exists("text:已星标") {
+		t.Fatal("selected demo item unexpectedly starred before typing")
+	}
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	app.Type("id:newFeedURL", "https://example.com/sjk-feed.xml")
+	if got := app.Find("id:newFeedURL").Text; got != "https://example.com/sjk-feed.xml" {
+		t.Fatalf("newFeedURL text = %q, want typed URL", got)
+	}
+	if app.Exists("text:已星标") {
+		t.Fatal("typing s/j/k into focused feed URL starred the selected item")
+	}
+}
+
+func TestRSSFeedAddAndDelete(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.FeedsSeeded && len(s.Feeds) == 2 &&
+			feedURLPresent(s.Feeds, "https://hnrss.org/frontpage") &&
+			feedURLPresent(s.Feeds, "https://github.com/nsgo-dev/nsgo/releases.atom")
+	})
+
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	waitText(t, app, "2 个订阅")
+
+	app.Type("id:newFeedURL", "https://example.com/feed.xml")
+	app.Type("id:newFeedTitle", "Example Feed")
+	app.Press("id:addFeedBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:3 个订阅") && app.Exists("text:https://example.com/feed.xml")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && feedURLPresent(s.Feeds, "https://example.com/feed.xml")
+	})
+
+	app.Press("id:deleteFeed-2")
+	app.WaitUntil(3*time.Second, func() bool {
+		return !app.Exists("text:Example Feed") && app.Exists("text:2 个订阅")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && !feedURLPresent(s.Feeds, "https://example.com/feed.xml")
+	})
+}
+
+func TestRSSEtagPersistedAcrossSyncs(t *testing.T) {
+	const lastModified = "Mon, 15 Dec 2026 08:00:00 GMT"
+	var mu sync.Mutex
+	var seenETags []string
+	var seenLastModified []string
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		et := r.Header.Get("If-None-Match")
+		lm := r.Header.Get("If-Modified-Since")
+		mu.Lock()
+		seenETags = append(seenETags, et)
+		seenLastModified = append(seenLastModified, lm)
+		mu.Unlock()
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if et == `"v1"` || lm == lastModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", lastModified)
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>ETag Feed</title><item><title>ETag Item One</title><link>https://example.com/etag-one</link><guid>etag-one</guid><pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate><description>etag body</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
+				Title: "既存条目", Body: "x", Unread: true,
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "ETag Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+
+	app.Press("text:同步 RSS（本地轮询）")
+	waitText(t, app, "ETag Item One")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == srv.URL {
+				return f.ETag == `"v1"` && f.LastModified == lastModified
+			}
+		}
+		return false
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。")
+	})
+	mu.Lock()
+	firstCount := len(seenETags)
+	mu.Unlock()
+	if firstCount != 1 {
+		t.Fatalf("server requests after first sync = %d, want 1", firstCount)
+	}
+
+	app.Press("text:同步 RSS（本地轮询）")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seenETags) >= 2 && seenETags[1] == `"v1"` && seenLastModified[1] == lastModified
+	})
+
+	fail.Store(true)
+	app.Press("text:同步 RSS（本地轮询）")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询失败：rss " + srv.URL + ": 500 Internal Server Error")
+	})
+	s, err := loadSettings(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range s.Feeds {
+		if f.URL == srv.URL && (f.ETag != `"v1"` || f.LastModified != lastModified) {
+			t.Fatalf("validators after failed sync = %+v, want etag v1 and last_modified %q retained", f, lastModified)
+		}
+	}
+}
+
+func TestRSSAutoLaunchSuppressesQuietCompletion(t *testing.T) {
+	const lastModified = "Mon, 15 Dec 2026 08:00:00 GMT"
+	var requested atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested.Store(true)
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", lastModified)
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Auto Feed</title></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
+				Title: "既存条目", Body: "x", Unread: true,
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "Auto Feed", ETag: `"v0"`}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	autoRSSOnLaunch = true
+	defer func() { autoRSSOnLaunch = false }()
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool { return requested.Load() })
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == srv.URL {
+				return f.ETag == `"v1"` && f.LastModified == lastModified
+			}
+		}
+		return false
+	})
+	app.Settle()
+	if !app.Exists("text:就绪：本机数据，未连接任何来源时显示演示条目。") {
+		t.Fatal("auto launch quiet completion replaced the initial status")
+	}
+	if app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。") || app.Exists("text:正在轮询 RSS…") {
+		t.Fatal("auto launch showed polling/completion status for a quiet sync")
+	}
+}
+
+func TestRSSAutoPartialFailureAlerts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Auto Partial</title></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds: []feedSettings{
+				{URL: srv.URL, Title: "Auto Partial"},
+				{URL: srv.URL + "/bad", Title: "Bad Feed"},
+			},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	autoRSSOnLaunch = true
+	defer func() { autoRSSOnLaunch = false }()
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。 其中 1 个订阅失败。")
+	})
+}
+
+func TestRSSPartialFailureStillImportsGoodFeed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Mon, 15 Dec 2026 08:00:00 GMT")
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Partial Feed</title><item><title>Partial Good Item</title><link>https://example.com/partial-good</link><guid>partial-good</guid><pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate><description>partial body</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
+				Title: "既存条目", Body: "x", Unread: true,
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds: []feedSettings{
+				{URL: srv.URL, Title: "Partial Feed"},
+				{URL: srv.URL + "/bad", Title: "Bad Feed"},
+			},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+
+	app.Press("text:同步 RSS（本地轮询）")
+	waitText(t, app, "Partial Good Item")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。 其中 1 个订阅失败。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == srv.URL {
+				return f.ETag == `"v1"`
+			}
+		}
+		return false
+	})
+}
+
+func TestRSSDeleteDuringFetchDoesNotResurrect(t *testing.T) {
+	var entered atomic.Bool
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseGate := func() { releaseOnce.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered.Store(true)
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Mon, 15 Dec 2026 08:00:00 GMT")
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Gated Feed</title><item><title>Delete During Fetch Item</title><link>https://example.com/delete-during-fetch</link><guid>delete-during-fetch</guid><pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate><description>gated body</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+	defer releaseGate()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
+				Title: "既存条目", Body: "x", Unread: true,
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "Gated Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+
+	app.Press("text:同步 RSS（本地轮询）")
+	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
+
+	app.Press("id:settingsButton")
+	waitText(t, app, "Gated Feed")
+	app.Press("id:deleteFeed-0")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && !feedURLPresent(s.Feeds, srv.URL)
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已删除订阅：" + srv.URL)
+	})
+
+	releaseGate()
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && !feedURLPresent(s.Feeds, srv.URL)
+	})
+}
+
+func TestRSSOPMLImportViaPicker(t *testing.T) {
+	opmlPath := filepath.Join(t.TempDir(), "subs.opml")
+	opml := `<?xml version="1.0" encoding="UTF-8"?><opml version="1.0"><head><title>subs</title></head><body><outline text="One" type="rss" xmlUrl="https://example.com/one.xml" htmlUrl="https://example.com/one.xml"/><outline text="Group"><outline text="Two" type="rss" xmlUrl="https://example.com/two.xml" htmlUrl="https://example.com/two.xml"/></outline></body></opml>`
+	if err := os.WriteFile(opmlPath, []byte(opml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.PickFiles = func(r nsgotest.FilePick) []core.File {
+		return []core.File{{Path: opmlPath}}
+	}
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	app.Press("id:importOPML")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:https://example.com/one.xml") && app.Exists("text:https://example.com/two.xml")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:OPML 导入完成：新增 2 条，重复跳过 0 条，无效 0 条。")
+	})
+}
+
+func TestRSSOPMLImportTemporaryDuplicatesAndInvalid(t *testing.T) {
+	opmlPath := filepath.Join(t.TempDir(), "subs-temp.opml")
+	opml := `<?xml version="1.0" encoding="UTF-8"?><opml version="1.0"><head><title>subs</title></head><body><outline text="One" type="rss" xmlUrl="https://example.com/one.xml"/><outline text="One Again" type="rss" xmlUrl="https://example.com/one.xml"/><outline text="Hacker News" type="rss" xmlUrl="https://hnrss.org/frontpage"/><outline text="Bad" type="rss" xmlUrl="feed://example.com/bad.xml"/><outline text="  Padded  " type="rss" xmlUrl="  https://example.com/padded.xml  "/><outline text="Group"><outline text="Two" type="rss" xmlUrl="https://example.com/two.xml"/></outline></body></opml>`
+	if err := os.WriteFile(opmlPath, []byte(opml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.PickFiles = func(r nsgotest.FilePick) []core.File {
+		return []core.File{{Path: opmlPath, Temporary: true}}
+	}
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	app.Press("id:importOPML")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:OPML 导入完成：新增 3 条，重复跳过 2 条，无效 1 条。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:https://example.com/one.xml") && app.Exists("text:https://example.com/two.xml") && hasExactText(app, "Padded") && app.Exists("text:https://example.com/padded.xml") && app.Exists("text:5 个订阅")
+	})
+}
+
+func TestRSSOPMLExportViaSaver(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "collect-subscriptions.opml")
+	var mu sync.Mutex
+	var captured []byte
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.SaveFile = func(r nsgotest.FileSave) string {
+		mu.Lock()
+		captured = append([]byte(nil), r.Data...)
+		mu.Unlock()
+		return outPath
+	}
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	app.Press("id:exportOPML")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:OPML 已导出：" + outPath)
+	})
+	mu.Lock()
+	data := append([]byte(nil), captured...)
+	mu.Unlock()
+	if len(data) == 0 {
+		t.Fatal("saver captured no OPML data")
+	}
+	if strings.Contains(string(data), "htmlUrl") {
+		t.Fatalf("exported OPML contains htmlUrl: %s", data)
+	}
+	feeds, err := sources.ParseOPML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []sources.Feed{
+		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
+		{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases"},
+	}
+	if len(feeds) != len(want) {
+		t.Fatalf("exported feeds = %+v, want %+v", feeds, want)
+	}
+	for i := range want {
+		if feeds[i].URL != want[i].URL || feeds[i].Title != want[i].Title {
+			t.Fatalf("exported feed %d = %+v, want %+v", i, feeds[i], want[i])
+		}
+	}
 }
