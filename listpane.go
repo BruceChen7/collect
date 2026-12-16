@@ -111,6 +111,18 @@ func (a *app) mobileListView(cx *core.Scope) core.Node {
 				a.sourceTabs(cx, "mobileSourceTabs"),
 				a.searchField(cx),
 				a.chipTabs(cx),
+				core.Show{
+					When: func() bool { return a.status.Get() != "" },
+					Then: func(*core.Scope) core.Node {
+						return core.Text{
+							ContentFunc: func() string { return a.status.Get() },
+							MaxLines:    2,
+							StyleFunc: func() core.Style {
+								return core.Style{FontSize: 11.5, LineHeight: 15, Color: cx.Palette().TextMuted}
+							},
+						}
+					},
+				},
 			),
 			a.itemsList(cx),
 			a.bottomTabBar(cx),
@@ -202,22 +214,42 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 		},
 		Children: []core.Node{
 			// type thumbnail
-			core.View{
-				StyleFunc: func() core.Style {
-					return core.Style{
-						Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
-						CornerRadius: 10,
-						AlignItems:   core.AlignCenter, JustifyContent: core.JustifyCenter,
-						Background: sourceColor(cx, item().Source),
+			core.Dynamic(func(*core.Scope) core.Node {
+				it := item()
+				if len(it.Media) > 0 && it.Media[0].LocalPath != "" {
+					if src, video, ok := inlinePreview(it); ok && !video {
+						return core.View{
+							Style: core.Style{
+								Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
+								CornerRadius: 10, Overflow: core.Hidden,
+							},
+							Children: []core.Node{
+								ui.Image{
+									Source: core.Src(src), Label: it.Title,
+									TestID: "rowThumb-" + string(it.Source) + "-" + it.ExternalID,
+									Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+								},
+							},
+						}
 					}
-				},
-				Children: []core.Node{
-					core.Icon{
-						SVGFunc: func() *core.SVG { return iconForKind(item().Kind)() },
-						Style:   core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: core.RGB(0xFFFFFF)},
+				}
+				return core.View{
+					StyleFunc: func() core.Style {
+						return core.Style{
+							Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
+							CornerRadius: 10,
+							AlignItems:   core.AlignCenter, JustifyContent: core.JustifyCenter,
+							Background: sourceColor(cx, it.Source),
+						}
 					},
-				},
-			},
+					Children: []core.Node{
+						core.Icon{
+							SVGFunc: func() *core.SVG { return iconForKind(it.Kind)() },
+							Style:   core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: core.RGB(0xFFFFFF)},
+						},
+					},
+				}
+			}),
 			col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 				rowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
 					ui.Textf(func() string { return item().Source.Label() }, 11, core.FontWeightSemibold,
@@ -252,11 +284,22 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 						return core.Style{FontSize: 13.5, LineHeight: 18, FontWeight: weight, Color: cx.Palette().Text, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
 					},
 				},
-				core.Text{
-					ContentFunc: func() string { return excerptOf(item().Body) },
-					MaxLines:    2,
-					StyleFunc: func() core.Style {
-						return core.Style{FontSize: 12.5, LineHeight: 17, Color: cx.Palette().TextMuted, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
+				core.Show{
+					When: func() bool {
+						it := item()
+						return rowExcerpt(it.Title, it.URL, it.Body) != ""
+					},
+					Then: func(*core.Scope) core.Node {
+						return core.Text{
+							ContentFunc: func() string {
+								it := item()
+								return rowExcerpt(it.Title, it.URL, it.Body)
+							},
+							MaxLines: 2,
+							StyleFunc: func() core.Style {
+								return core.Style{FontSize: 12.5, LineHeight: 17, Color: cx.Palette().TextMuted, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
+							},
+						}
 					},
 				},
 				rowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},

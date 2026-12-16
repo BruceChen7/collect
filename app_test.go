@@ -298,7 +298,7 @@ func TestSyncTelegramViaEnv(t *testing.T) {
 	)
 	waitText(t, app, "统一收藏箱")
 
-	app.Press("text:导入 Telegram 导出")
+	app.Press("id:syncTelegramBtn")
 	waitText(t, app, "RSS 死了很多年")
 }
 
@@ -781,7 +781,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 	}
 
 	app.Press("id:closeSettings")
-	app.Press("text:导入 Telegram 导出")
+	app.Press("id:syncTelegramBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Telegram 同步完成：共 1 条，新增 0 条。")
 	})
@@ -864,7 +864,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.Press("id:closeSettings")
-	app.Press("text:导入 Telegram 导出")
+	app.Press("id:syncTelegramBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -964,7 +964,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 	}
 
 	app.Press("id:closeSettings")
-	app.Press("text:导入 Telegram 导出")
+	app.Press("id:syncTelegramBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1672,39 +1672,42 @@ func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
 
 type telegramThumbStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgID int) ([]byte, error)
 
-func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (*nsgotest.App, string) {
+type telegramLiveStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error)
+
+type telegramThumbBatchStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error)
+
+func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLiveStub, thumb telegramThumbStub, many ...telegramThumbBatchStub) (*nsgotest.App, string) {
 	t.Helper()
 	origThumb := telegramThumbFetch
-	telegramThumbFetch = stub
+	telegramThumbFetch = thumb
 	t.Cleanup(func() { telegramThumbFetch = origThumb })
-	origLive := telegramLiveFetch
-	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
-		return nil, watermark, nil
+	origMany := telegramThumbFetchMany
+	batch := telegramThumbBatchStub(func(context.Context, int, string, *sources.EncryptedSessionStorage, []int) (map[int][]byte, error) {
+		return map[int][]byte{}, nil
+	})
+	if len(many) > 0 && many[0] != nil {
+		batch = many[0]
 	}
+	telegramThumbFetchMany = batch
+	t.Cleanup(func() { telegramThumbFetchMany = origMany })
+	origLive := telegramLiveFetch
+	if live == nil {
+		live = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+			return nil, watermark, nil
+		}
+	}
+	telegramLiveFetch = live
 	t.Cleanup(func() { telegramLiveFetch = origLive })
 
 	key := make([]byte, 32)
 	for i := range key {
 		key[i] = byte(i + 1)
 	}
-	items := []model.Item{
-		{
-			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
-			Title: "头条目", Body: "x", URL: "https://example.com/head",
-			Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
-		},
-		{
-			Source: model.SourceTelegram, ExternalID: extID, Kind: model.KindImage,
-			Title: "TG 图片条目", Body: "tg body", Unread: true,
-			SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
-			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
-		},
-	}
 	var dataDir string
 	root := func(cx *core.Scope) core.Node {
 		dataDir = cx.DataDir()
 		_ = os.MkdirAll(dataDir, 0o755)
-		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil && len(items) > 0 {
 			st.Upsert(items)
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
@@ -1725,6 +1728,25 @@ func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
+	return app, dataDir
+}
+
+func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (*nsgotest.App, string) {
+	t.Helper()
+	items := []model.Item{
+		{
+			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+			Title: "头条目", Body: "x", URL: "https://example.com/head",
+			Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: extID, Kind: model.KindImage,
+			Title: "TG 图片条目", Body: "tg body", Unread: true,
+			SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+	}
+	app, dataDir := startTelegramSessionApp(t, items, nil, stub)
 	app.Press("id:chipTabs >> text:全部")
 	return app, dataDir
 }
@@ -1865,5 +1887,563 @@ func TestTelegramThumbOversizeNoFile(t *testing.T) {
 	}
 	if files := mediaDirFiles(dataDir); len(files) != 0 {
 		t.Fatalf("oversize thumb file written: %v", files)
+	}
+}
+
+func TestTelegramSavedSessionStaysLoggedInWhenSyncFails(t *testing.T) {
+	items := []model.Item{{
+		Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+		Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+		SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+	}}
+	app, _ := startTelegramSessionApp(t, items, func(context.Context, int, string, *sources.EncryptedSessionStorage, int) ([]model.Item, int, error) {
+		return nil, 0, errors.New("offline")
+	}, nil)
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:Telegram 同步失败：offline") })
+	waitText(t, app, "同步 Telegram")
+	if app.Exists("text:导入 Telegram 导出") {
+		t.Fatal("saved session still shows export-import label")
+	}
+	app.Press("id:settingsButton")
+	waitText(t, app, "Telegram 账号")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已登录：同步时增量补齐 Saved Messages（打开 App 也会自动补齐一次）。")
+	})
+	if app.Exists("id:telegramLoginBtn") {
+		t.Fatal("saved session with failed sync still shows login form")
+	}
+	if !app.Exists("id:telegramLogout") {
+		t.Fatal("saved session should show logout")
+	}
+}
+
+func TestTelegramLoginStateWhenAPIIDWithoutHash(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 33231202, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Telegram 账号")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:api_id 已保存，但读不到 api_hash（系统钥匙串中未找到或无法访问）；请重新填写 api_hash 并保存。")
+	})
+	if app.Exists("text:先保存 api_id/api_hash，再用手机号登录。") {
+		t.Fatal("api_id-only state still asks to save api_id")
+	}
+}
+
+func TestTelegramMediaSummaryWithoutPreview(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceTelegram, ExternalID: "9001", Kind: model.KindImage,
+				Title: "没有缩略图的图片", Body: "图片正文", Unread: true,
+				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+				Media: []model.Media{{MIME: "image/jpeg", Width: 756}},
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "没有缩略图的图片")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:缩略图在打开时自动下载（需已登录 Telegram；原图按需）。")
+	})
+	if hasExactText(app, "上方为内联预览（Telegram 缩略图自动下载，原图按需）。") {
+		t.Fatal("item without preview still claims inline preview above")
+	}
+	if !hasExactText(app, "图片 · image/jpeg") {
+		t.Fatal("media meta should omit zero height")
+	}
+	if app.Exists("text:756×0") {
+		t.Fatal("media meta still shows zero height")
+	}
+}
+
+func TestTelegramThumbDoesNotShowSyncBusy(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var liveCalls atomic.Int32
+	items := []model.Item{
+		{
+			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+			Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+			SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "104", Kind: model.KindImage,
+			Title: "TG 缩略图条目", Body: "tg body", Unread: true,
+			SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+	}
+	live := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+		liveCalls.Add(1)
+		return nil, watermark, nil
+	}
+	thumb := func(ctx context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return []byte("png"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	app, _ := startTelegramSessionApp(t, items, live, thumb)
+	app.WaitUntil(3*time.Second, func() bool {
+		return liveCalls.Load() >= 1 && !hasExactText(app, "正在同步 Telegram")
+	})
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+	if hasExactText(app, "正在同步 Telegram") {
+		t.Fatal("thumbnail download marked Telegram sync busy")
+	}
+	if hasExactText(app, "正在同步 Telegram") {
+		t.Fatal("thumbnail download shows sync busy label")
+	}
+	before := liveCalls.Load()
+	app.Press("id:syncTelegramBtn")
+	app.WaitUntil(3*time.Second, func() bool { return liveCalls.Load() > before })
+	unblock()
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。")
+	})
+}
+
+func TestTelegramThumbSupersededOnSelectionChange(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', 1}
+	enteredFirst := make(chan struct{})
+	canceledFirst := make(chan struct{})
+	var enterOnce sync.Once
+	var cancelOnce sync.Once
+	items := []model.Item{
+		{
+			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+			Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+			SavedAt: time.Unix(1700000300, 0), SyncedAt: time.Unix(1700000300, 0),
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "201", Kind: model.KindImage,
+			Title: "TG 图片甲", Body: "a", Unread: true,
+			SavedAt: time.Unix(1700000200, 0), SyncedAt: time.Unix(1700000200, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "202", Kind: model.KindImage,
+			Title: "TG 图片乙", Body: "b", Unread: true,
+			SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+	}
+	thumb := func(ctx context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgID int) ([]byte, error) {
+		if msgID == 201 {
+			enterOnce.Do(func() { close(enteredFirst) })
+			<-ctx.Done()
+			cancelOnce.Do(func() { close(canceledFirst) })
+			return nil, ctx.Err()
+		}
+		return png, nil
+	}
+	app, dataDir := startTelegramSessionApp(t, items, nil, thumb)
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。") &&
+			!hasExactText(app, "正在同步 Telegram")
+	})
+	app.Press("id:chipTabs >> text:全部")
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool {
+		select {
+		case <-enteredFirst:
+			return true
+		default:
+			return false
+		}
+	})
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "202") != "" })
+	app.WaitUntil(3*time.Second, func() bool {
+		select {
+		case <-canceledFirst:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func TestTelegramLogoutClearsLocalSession(t *testing.T) {
+	orig := telegramLogoutServer
+	var calls atomic.Int32
+	telegramLogoutServer = func(_ context.Context, apiID int, _ string, _ *sources.EncryptedSessionStorage) error {
+		calls.Add(1)
+		if apiID != 123456 {
+			t.Errorf("logout apiID = %d, want 123456", apiID)
+		}
+		return nil
+	}
+	t.Cleanup(func() { telegramLogoutServer = orig })
+
+	items := []model.Item{{
+		Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+		Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+		SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+	}}
+	app, dataDir := startTelegramSessionApp(t, items, nil, nil)
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。")
+	})
+	app.Press("id:settingsButton")
+	waitText(t, app, "Telegram 账号")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramLogout") })
+	app.Press("id:telegramLogout")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已退出 Telegram 登录，本机会话已删除。")
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("server logout calls = %d, want 1", calls.Load())
+	}
+	app.WaitUntil(3*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(dataDir, "telegram.session"))
+		return errors.Is(err, os.ErrNotExist)
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		for item := range app.Secrets.Items() {
+			if item.Account == secretTelegramSessionKey {
+				return false
+			}
+		}
+		return true
+	})
+	if !app.Exists("id:telegramLoginBtn") {
+		t.Fatal("login form should return after logout")
+	}
+	if app.Exists("id:telegramLogout") {
+		t.Fatal("logout should hide after logout")
+	}
+	app.Press("id:closeSettings")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:导入 Telegram 导出")
+	})
+}
+
+func TestTelegramLogoutServerFailureKeepsSession(t *testing.T) {
+	orig := telegramLogoutServer
+	telegramLogoutServer = func(context.Context, int, string, *sources.EncryptedSessionStorage) error {
+		return errors.New("server down")
+	}
+	t.Cleanup(func() { telegramLogoutServer = orig })
+
+	items := []model.Item{{
+		Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+		Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+		SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+	}}
+	app, dataDir := startTelegramSessionApp(t, items, nil, nil)
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。")
+	})
+	app.Press("id:settingsButton")
+	waitText(t, app, "Telegram 账号")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramLogout") })
+	app.Press("id:telegramLogout")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:服务器登出失败：server down。本机会话仍保留，请重试。")
+	})
+	if _, err := os.Stat(filepath.Join(dataDir, "telegram.session")); err != nil {
+		t.Fatalf("session file after failed logout: %v", err)
+	}
+	if !app.Exists("id:telegramLogout") {
+		t.Fatal("logout button should remain after failed server logout")
+	}
+	if app.Exists("id:telegramLoginBtn") {
+		t.Fatal("login form should stay hidden after failed server logout")
+	}
+}
+
+func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
+	var mu sync.Mutex
+	var marks []int
+	live := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+		mu.Lock()
+		marks = append(marks, watermark)
+		n := len(marks)
+		mu.Unlock()
+		switch n {
+		case 1:
+			return []model.Item{{
+				Source: model.SourceTelegram, ExternalID: "301", Kind: model.KindImage,
+				Title: "Telegram 增量图片", Body: "图片说明", Unread: true,
+				SavedAt: time.Unix(1700000200, 0), SyncedAt: time.Unix(1700000200, 0),
+				Media: []model.Media{{MIME: "image/jpeg", Width: 1200, Height: 800}},
+			}}, 301, nil
+		case 2:
+			return []model.Item{{
+				Source: model.SourceTelegram, ExternalID: "302", Kind: model.KindText,
+				Title: "Telegram 手动增量", Body: "第二批内容", Unread: true,
+				SavedAt: time.Unix(1700000300, 0), SyncedAt: time.Unix(1700000300, 0),
+			}}, 302, nil
+		default:
+			return nil, watermark, nil
+		}
+	}
+	thumb := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgID int) ([]byte, error) {
+		if msgID != 301 {
+			return nil, fmt.Errorf("unexpected thumb msg %d", msgID)
+		}
+		return []byte{0x89, 'P', 'N', 'G', 9, 9}, nil
+	}
+	items := []model.Item{{
+		Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+		Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+		SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+	}}
+	app, dataDir := startTelegramSessionApp(t, items, live, thumb)
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 同步完成：共 1 条，新增 1 条。")
+	})
+	waitText(t, app, "同步 Telegram")
+	waitText(t, app, "Telegram 增量图片")
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.TelegramSyncSeeded && s.TelegramSyncCursor == 301
+	})
+	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "正在同步 Telegram") })
+
+	app.Press("id:syncTelegramBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(marks) >= 2 && marks[1] == 301
+	})
+	waitText(t, app, "Telegram 手动增量")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.TelegramSyncCursor == 302
+	})
+	mu.Lock()
+	gotMarks := append([]int(nil), marks...)
+	mu.Unlock()
+	if len(gotMarks) < 2 || gotMarks[0] != 0 || gotMarks[1] != 301 {
+		t.Fatalf("watermarks = %v, want first two [0 301]", gotMarks)
+	}
+
+	app.Type("id:search", "Telegram 增量图片")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Telegram 增量图片")
+	})
+	app.Press("text:Telegram 增量图片 >> nth=1")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "301") != "" })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:上方为内联预览（Telegram 缩略图自动下载，原图按需）。")
+	})
+	if !hasExactText(app, "图片 · image/jpeg · 1200×800") {
+		t.Fatal("media meta should show 1200×800")
+	}
+}
+
+func TestTelegramDisplayHelpers(t *testing.T) {
+	if got := rowExcerpt("https://x.com/a", "https://x.com/a", "https://x.com/a"); got != "" {
+		t.Fatalf("duplicate URL excerpt = %q, want empty", got)
+	}
+	if got := rowExcerpt("标题", "https://example.com", "https://example.com"); got != "" {
+		t.Fatalf("URL body excerpt = %q, want empty", got)
+	}
+	if got := rowExcerpt("标题", "https://example.com", "第一行\n第二行"); got != "第一行" {
+		t.Fatalf("normal excerpt = %q, want first line", got)
+	}
+	if got := detailParagraphs("https://x.com/a", "https://x.com/a", "https://x.com/a"); len(got) != 0 {
+		t.Fatalf("duplicate URL paragraphs = %v, want empty", got)
+	}
+	if got := detailParagraphs("标题", "https://example.com", "第一段\n\n标题\n\nhttps://example.com\n\n第二段"); !reflect.DeepEqual(got, []string{"第一段", "第二段"}) {
+		t.Fatalf("deduped paragraphs = %v", got)
+	}
+
+	png := model.Item{Kind: model.KindImage, Media: []model.Media{{LocalPath: "/tmp/a.jpg", MIME: "image/jpeg", Width: 200, Height: 100}}}
+	if src, video, ok := inlinePreview(png); !ok || video || src != "file:///tmp/a.jpg" {
+		t.Fatalf("local preview = %q/%v/%v", src, video, ok)
+	}
+	videoItem := model.Item{Kind: model.KindVideo, Media: []model.Media{{URL: "https://example.com/v.mp4", MIME: "video/mp4"}}}
+	if src, video, ok := inlinePreview(videoItem); !ok || !video || src != "https://example.com/v.mp4" {
+		t.Fatalf("remote video preview = %q/%v/%v", src, video, ok)
+	}
+	noPreview := model.Item{Source: model.SourceTelegram, Kind: model.KindImage, Media: []model.Media{{MIME: "image/jpeg", Width: 756}}}
+	if _, _, ok := inlinePreview(noPreview); ok {
+		t.Fatal("media without URL or local path reported a preview")
+	}
+	if got := mediaMetaLabel(noPreview); got != "图片 · image/jpeg" {
+		t.Fatalf("meta without height = %q", got)
+	}
+	withDims := model.Item{Kind: model.KindImage, Media: []model.Media{{MIME: "image/jpeg", Width: 1200, Height: 800}}}
+	if got := mediaMetaLabel(withDims); got != "图片 · image/jpeg · 1200×800" {
+		t.Fatalf("meta with dims = %q", got)
+	}
+	if got := mediaSummaryHint(noPreview); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+		t.Fatalf("no-preview hint = %q", got)
+	}
+	if got := mediaSummaryHint(png); got != "上方为内联预览（Telegram 缩略图自动下载，原图按需）。" {
+		t.Fatalf("preview hint = %q", got)
+	}
+	if got := mediaSummaryHint(model.Item{Source: model.SourceRaindrop, Kind: model.KindFile, Media: []model.Media{{MIME: "application/pdf"}}}); got != "该媒体暂无内联预览。" {
+		t.Fatalf("other media hint = %q", got)
+	}
+	if got := domainInitial("例子.com"); got != "例" {
+		t.Fatalf("domainInitial unicode = %q", got)
+	}
+	if got := domainInitial(""); got != "?" {
+		t.Fatalf("domainInitial empty = %q", got)
+	}
+}
+
+func TestMobileShowsSyncFeedback(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("id:mobileSyncTab")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:Raindrop 未同步：在「设置」里填 Test token 存入钥匙串，或在启动环境设置 RAINDROP_TOKEN 后点同步。")
+	})
+}
+
+func TestCachedTelegramThumbRecoveredOnStartup(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(filepath.Join(dataDir, "media"), 0o700)
+		if err := os.WriteFile(filepath.Join(dataDir, "media", "telegram-9352.jpg"), []byte{0xff, 0xd8, 0xff, 0xd9}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceTelegram, ExternalID: "9352", Kind: model.KindImage,
+				Title: "缓存缩略图", Body: "图片正文", Unread: true,
+				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+				Media: []model.Media{{MIME: "image/jpeg", Width: 756, Height: 500}},
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "缓存缩略图")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:rowThumb-telegram-9352") })
+	want := filepath.Join(dataDir, "media", "telegram-9352.jpg")
+	if got := storedMediaLocalPath(dataDir, "9352"); got != want {
+		t.Fatalf("reconciled LocalPath = %q, want %q", got, want)
+	}
+}
+
+func TestTelegramThumbPrefetchFillsList(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', 3, 3}
+	var mu sync.Mutex
+	var requested []int
+	many := func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error) {
+		mu.Lock()
+		requested = append(requested, msgIDs...)
+		mu.Unlock()
+		out := make(map[int][]byte, len(msgIDs))
+		for _, id := range msgIDs {
+			out[id] = png
+		}
+		return out, nil
+	}
+	items := []model.Item{
+		{
+			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+			Title: "头条目", Body: "x", URL: "https://example.com/head", Unread: true,
+			SavedAt: time.Unix(1700000400, 0), SyncedAt: time.Unix(1700000400, 0),
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "401", Kind: model.KindImage,
+			Title: "预取图片甲", Body: "a", Unread: true,
+			SavedAt: time.Unix(1700000300, 0), SyncedAt: time.Unix(1700000300, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 120, Height: 80}},
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "402", Kind: model.KindVideo,
+			Title: "预取视频乙", Body: "b", Unread: true,
+			SavedAt: time.Unix(1700000200, 0), SyncedAt: time.Unix(1700000200, 0),
+			Media: []model.Media{{MIME: "video/mp4", Width: 320, Height: 180}},
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: "403", Kind: model.KindImage,
+			Title: "预取图片丙", Body: "c", Unread: true,
+			SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+	}
+	app, dataDir := startTelegramSessionApp(t, items, nil, nil, many)
+	app.WaitUntil(5*time.Second, func() bool {
+		return storedMediaLocalPath(dataDir, "401") != "" &&
+			storedMediaLocalPath(dataDir, "402") != "" &&
+			storedMediaLocalPath(dataDir, "403") != ""
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("id:rowThumb-telegram-401") &&
+			app.Exists("id:rowThumb-telegram-402") &&
+			app.Exists("id:rowThumb-telegram-403")
+	})
+	mu.Lock()
+	got := append([]int(nil), requested...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("prefetch requested IDs = %v, want 3 ids", got)
+	}
+	seen := map[int]bool{}
+	for _, id := range got {
+		seen[id] = true
+	}
+	for _, id := range []int{401, 402, 403} {
+		if !seen[id] {
+			t.Fatalf("prefetch missed message %d (got %v)", id, got)
+		}
+	}
+	info, err := os.Stat(filepath.Join(dataDir, "media", "telegram-401.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("prefetch thumb mode = %o, want 600", perm)
 	}
 }
