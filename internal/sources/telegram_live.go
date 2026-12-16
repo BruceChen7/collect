@@ -107,9 +107,10 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 		return model.Item{}, false
 	}
 	text := strings.TrimSpace(msg.Message)
+	page := telegramWebPageInfo(msg)
 	link, linkText := telegramMessageLink(msg)
 	if link == "" {
-		link = telegramWebPageURL(msg)
+		link = page.URL
 	}
 	media, mediaKind, hasMedia, hasPlaceholder := telegramMessageMedia(msg)
 	if text == "" && link == "" && !hasMedia && !hasPlaceholder {
@@ -126,8 +127,14 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 			kind = model.KindText
 		}
 	}
+	body := text
 	var title string
-	if kind == model.KindLink && linkText != "" {
+	if kind == model.KindLink && page.Title != "" && bareURLText(text) {
+		title = page.Title
+		if page.Description != "" {
+			body = page.Description
+		}
+	} else if kind == model.KindLink && linkText != "" {
 		title = linkText
 	} else {
 		title = firstLine(text)
@@ -148,8 +155,8 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 	if title == "" && hasPlaceholder {
 		title = "[媒体]"
 	}
-	author := ""
-	if fwd, ok := msg.GetFwdFrom(); ok {
+	author := page.Author
+	if fwd, ok := msg.GetFwdFrom(); ok && fwd.FromName != "" {
 		author = fwd.FromName
 	}
 	it := model.Item{
@@ -157,7 +164,7 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 		ExternalID: strconv.Itoa(msg.ID),
 		Kind:       kind,
 		Title:      trunc(title, 120),
-		Body:       text,
+		Body:       body,
 		URL:        link,
 		Author:     author,
 		Container:  "Telegram Saved Messages",
@@ -168,8 +175,21 @@ func MapTelegramMessage(msg *tg.Message, now time.Time) (model.Item, bool) {
 	}
 	if hasMedia {
 		it.Media = []model.Media{media}
+	} else if page.Photo != nil {
+		it.Media = []model.Media{*page.Photo}
 	}
 	return it, true
+}
+
+func bareURLText(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return true
+	}
+	if strings.ContainsAny(text, " \t\r\n") {
+		return false
+	}
+	return strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://")
 }
 
 func telegramMessageLink(msg *tg.Message) (string, string) {
@@ -197,16 +217,39 @@ func telegramMessageLink(msg *tg.Message) (string, string) {
 	return urlLink, ""
 }
 
-func telegramWebPageURL(msg *tg.Message) string {
+type telegramWebPage struct {
+	URL         string
+	Title       string
+	Description string
+	Author      string
+	Photo       *model.Media
+}
+
+func telegramWebPageInfo(msg *tg.Message) telegramWebPage {
 	wp, ok := msg.Media.(*tg.MessageMediaWebPage)
 	if !ok {
-		return ""
+		return telegramWebPage{}
 	}
-	page, ok := wp.Webpage.(*tg.WebPage)
-	if !ok {
-		return ""
+	switch page := wp.Webpage.(type) {
+	case *tg.WebPage:
+		info := telegramWebPage{
+			URL:         page.URL,
+			Title:       strings.TrimSpace(page.Title),
+			Description: strings.TrimSpace(page.Description),
+			Author:      strings.TrimSpace(page.Author),
+		}
+		if ph, ok := page.Photo.(*tg.Photo); ok {
+			w, h := largestPhotoSize(ph.Sizes)
+			info.Photo = &model.Media{MIME: "image/jpeg", Width: w, Height: h}
+		}
+		return info
+	case *tg.WebPagePending:
+		return telegramWebPage{URL: page.URL}
+	case *tg.WebPageEmpty:
+		return telegramWebPage{URL: page.URL}
+	default:
+		return telegramWebPage{}
 	}
-	return page.URL
 }
 
 func telegramMessageMedia(msg *tg.Message) (model.Media, model.Kind, bool, bool) {
@@ -266,6 +309,22 @@ func TelegramThumbLocation(msg *tg.Message) (tg.InputFileLocationClass, bool) {
 		}
 		return &tg.InputDocumentFileLocation{
 			ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference, ThumbSize: thumb,
+		}, true
+	case *tg.MessageMediaWebPage:
+		page, ok := v.Webpage.(*tg.WebPage)
+		if !ok {
+			return nil, false
+		}
+		photo, ok := page.Photo.(*tg.Photo)
+		if !ok {
+			return nil, false
+		}
+		thumb, ok := chooseThumbSize(photo.Sizes)
+		if !ok {
+			return nil, false
+		}
+		return &tg.InputPhotoFileLocation{
+			ID: photo.ID, AccessHash: photo.AccessHash, FileReference: photo.FileReference, ThumbSize: thumb,
 		}, true
 	}
 	return nil, false

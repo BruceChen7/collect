@@ -152,6 +152,20 @@ func domainInitial(domain string) string {
 	return "?"
 }
 
+func rowThumbAvailable(it model.Item) bool {
+	if len(it.Media) == 0 {
+		return false
+	}
+	m := it.Media[0]
+	if m.LocalPath != "" {
+		return true
+	}
+	if it.Source != model.SourceTelegram {
+		return false
+	}
+	return strings.HasPrefix(m.URL, "http://") || strings.HasPrefix(m.URL, "https://")
+}
+
 func domainLabel(it model.Item) string {
 	if d := it.Domain(); d != "" {
 		return d

@@ -21,7 +21,7 @@ mise exec -- nsgo build -target macos_arm64,android_arm64
 
 - **Raindrop**：在「设置」里填 Test token（app.raindrop.io → Settings → Integrations），保存后进系统钥匙串（`cx.Secrets()`），重启仍可读；启动环境变量 `RAINDROP_TOKEN` 仍可作开发覆盖（优先于钥匙串）。点「同步 Raindrop」全量增量拉取（50 条/页，本地合并去重，保留本地星标/已读/归档状态）。
 - **RSS**：首次启动把默认订阅（Hacker News、NSGo Releases，`app.go` 的 `defaultFeeds`）播种进 `settings.json` 的 `feeds`（`feeds_seeded` 标记只播种一次，之后以该列表为准）；在「设置」里管理订阅：添加（URL + 可选标题）、删除、OPML 导入（桌面选文件、移动端临时副本）、OPML 导出（`internal/sources/rss.go` 的 `BuildOPML`/`ParseOPML`）。打开 App 自动轮询一次，侧栏「同步 RSS（本地轮询）」随时手动同步；条件请求校验器（ETag/Last-Modified）按 URL 持久化在 `settings.json`，重启后第二次同步走 304 不重复入库。摘要过短的条目会自动抓原文抽全文（失败保留摘要）；设置里可开定时轮询（分钟，0=关闭）。
-- **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码）。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情（原图按需，缓存到 DataDir 的 `media/`，本地已有缓存会自动复用）；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
+- **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码）。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情（原图按需，缓存到 DataDir 的 `media/`，本地已有缓存会自动复用）；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
 
 ## 架构
 

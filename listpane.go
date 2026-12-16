@@ -214,42 +214,74 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 		},
 		Children: []core.Node{
 			// type thumbnail
-			core.Dynamic(func(*core.Scope) core.Node {
-				it := item()
-				if len(it.Media) > 0 && it.Media[0].LocalPath != "" {
-					if src, video, ok := inlinePreview(it); ok && !video {
-						return core.View{
-							Style: core.Style{
-								Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
-								CornerRadius: 10, Overflow: core.Hidden,
-							},
-							Children: []core.Node{
-								ui.Image{
-									Source: core.Src(src), Label: it.Title,
-									TestID: "rowThumb-" + string(it.Source) + "-" + it.ExternalID,
-									Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
-								},
-							},
-						}
+			core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
+						CornerRadius: 10, Overflow: core.Hidden,
+						Background: sourceColor(cx, item().Source),
 					}
-				}
-				return core.View{
-					StyleFunc: func() core.Style {
-						return core.Style{
-							Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
-							CornerRadius: 10,
-							AlignItems:   core.AlignCenter, JustifyContent: core.JustifyCenter,
-							Background: sourceColor(cx, it.Source),
-						}
-					},
-					Children: []core.Node{
-						core.Icon{
-							SVGFunc: func() *core.SVG { return iconForKind(it.Kind)() },
-							Style:   core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: core.RGB(0xFFFFFF)},
+				},
+				Children: []core.Node{
+					core.View{
+						StyleFunc: func() core.Style {
+							st := core.Style{
+								Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
+								AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+							}
+							if rowThumbAvailable(item()) {
+								st.Visibility = core.VisibilityHidden
+							}
+							return st
+						},
+						Children: []core.Node{
+							core.Icon{
+								SVGFunc: func() *core.SVG { return iconForKind(item().Kind)() },
+								Style:   core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: core.RGB(0xFFFFFF)},
+							},
 						},
 					},
-				}
-			}),
+					core.Image{
+						SourceFunc: func() core.ImageSource {
+							it := item()
+							if !rowThumbAvailable(it) {
+								return core.ImageSource{}
+							}
+							src, video, ok := inlinePreview(it)
+							if !ok || video {
+								return core.ImageSource{}
+							}
+							return core.Src(src)
+						},
+						LabelFunc: func() string { return item().Title },
+						TestIDFunc: func() string {
+							it := item()
+							if !rowThumbAvailable(it) {
+								return ""
+							}
+							if _, video, ok := inlinePreview(it); !ok || video {
+								return ""
+							}
+							return "rowThumb-" + string(it.Source) + "-" + it.ExternalID
+						},
+						StyleFunc: func() core.Style {
+							st := core.Style{
+								Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
+								Width: core.Pct(100), Height: core.Pct(100),
+							}
+							it := item()
+							if !rowThumbAvailable(it) {
+								st.Visibility = core.VisibilityHidden
+								return st
+							}
+							if _, video, ok := inlinePreview(it); !ok || video {
+								st.Visibility = core.VisibilityHidden
+							}
+							return st
+						},
+					},
+				},
+			},
 			col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 				rowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
 					ui.Textf(func() string { return item().Source.Label() }, 11, core.FontWeightSemibold,
