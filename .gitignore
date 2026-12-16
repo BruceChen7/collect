@@ -23,3 +23,6 @@ key.properties
 # Local run artifacts
 coverage.out
 *.log
+
+# Local agent context archive (kept on disk, not versioned)
+.pi/
