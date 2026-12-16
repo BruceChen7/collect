@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"collect/internal/sources/rss"
+	settingsui "collect/internal/ui/settings"
 )
 
 type feedSettings struct {
@@ -137,7 +138,12 @@ func pickTelegramPath(env, saved string) string {
 }
 
 func (a *app) openSettings() {
+	a.syncUpdateAuto()
 	a.tokenDraft.Set("")
+	a.tgEditingCreds.Set(false)
+	if a.compact != nil && a.compact.Get() {
+		a.settingsPane.Set("")
+	}
 	a.settingsOpen.Set(true)
 	a.refreshTokenState()
 	a.refreshTelegramState()
@@ -145,6 +151,7 @@ func (a *app) openSettings() {
 
 func (a *app) closeSettings() {
 	a.tokenDraft.Set("")
+	a.tgEditingCreds.Set(false)
 	a.tgCodeDraft.Set("")
 	a.tgPassDraft.Set("")
 	a.rssURLDraft.Set("")
@@ -156,6 +163,31 @@ func (a *app) closeSettings() {
 func (a *app) setFeedback(msg string) {
 	a.status.Set(msg)
 	a.settingsMsg.Set(msg)
+	a.settingsMsgPane.Set("")
+}
+
+func (a *app) setPaneFeedback(pane, msg string) {
+	a.status.Set(msg)
+	a.settingsMsg.Set(msg)
+	a.settingsMsgPane.Set(pane)
+}
+
+func (a *app) setRaindropFeedback(msg string) {
+	a.setPaneFeedback(settingsui.PaneRaindrop, msg)
+}
+
+func (a *app) setTelegramFeedback(msg string) {
+	a.setPaneFeedback(settingsui.PaneTelegram, msg)
+}
+
+func (a *app) setRSSFeedFeedback(msg string) {
+	a.status.Set(msg)
+	a.rssFeedMsg.Set(msg)
+}
+
+func (a *app) setRSSIntervalFeedback(msg string) {
+	a.status.Set(msg)
+	a.rssIntervalMsg.Set(msg)
 }
 
 func parsePollInterval(text string) (int, error) {

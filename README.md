@@ -23,6 +23,21 @@ mise exec -- nsgo build -target macos_arm64,android_arm64
 - **RSS**：首次启动把默认订阅（Hacker News、NSGo Releases，`internal/app/sync.go` 的 `defaultFeeds`）播种进 `settings.json` 的 `feeds`（`feeds_seeded` 标记只播种一次，之后以该列表为准）；在「设置」里管理订阅：添加（URL + 可选标题）、删除、OPML 导入（桌面选文件、移动端临时副本）、OPML 导出（`internal/sources/rss` 的 `BuildOPML`/`ParseOPML`）。打开 App 自动轮询一次，侧栏「同步 RSS（本地轮询）」随时手动同步；条件请求校验器（ETag/Last-Modified）按 URL 持久化在 `settings.json`，重启后第二次同步走 304 不重复入库。摘要过短的条目会自动抓原文抽全文（失败保留摘要）；设置里可开定时轮询（分钟，0=关闭）。
 - **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码）。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情（原图按需，缓存到 DataDir 的 `media/`，本地已有缓存会自动复用）；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
 
+## 在线升级
+
+更新走 NSGo 内置 `updater` 的 direct 通道：macOS 由 Sparkle 检查、验签、安装并重启（默认应用菜单带 `Check for Updates…`）；Android 由 NSGo 下载、校验 SHA-256 与 Ed25519 签名后交给系统安装器确认。`nsgo.yaml` 配置了 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥、`automatic: true`、`interval: 24h`），feed 默认是 `https://github.com/BruceChen7/collect/releases/latest/download/`；GitHub 访问不稳定时可把 `updates.feed` 切到同结构的 HTTPS 镜像，无需改 app。私钥只放 CI Secret `NSGO_UPDATES_KEY`，不提交到仓库。设置页「更新」分区展示当前版本、检查更新、自动检查开关、可用版本说明与下载/安装状态；开发版本或分发渠道安装只展示原因，不发起更新。
+
+发布流程：更新 `nsgo.yaml` 的 `version`（严格递增），在 `docs/releases/vX.Y.Z.md` 写版本说明；合并后打 tag `vX.Y.Z` 并 push。`.github/workflows/release.yml` 会校验 tag 与 `nsgo.yaml` 版本一致、跑 `nsgo check` 与 `nsgo test`、用签名凭据构建双端产物、调用 `scripts/verify-release.sh` 校验两个 appcast 与安装包（版本、长度、SHA-256、Ed25519 签名），最后创建非 prerelease 的 GitHub Release。发布前必须在仓库 Secrets 配好 `NSGO_UPDATES_KEY`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_PASSWORD`（Android release keystore 与密码/别名已生成并保存在本地 gitignored `.pi/secrets/`（0600），并已写入对应 GitHub secrets）。Apple 的六项（`APPLE_SIGN_IDENTITY`、`APPLE_CERT_P12_BASE64`、`APPLE_CERT_PASSWORD`、`NSGO_NOTARY_KEY`（App Store Connect `.p8` 的 base64）、`NSGO_NOTARY_KEY_ID`、`NSGO_NOTARY_ISSUER`）是**可选**的：六项全配齐时做 Developer ID 签名与公证；全部留空时 workflows 会构建 ad-hoc 签名、未公证的 macOS 包，供个人自用。Sparkle 仍按 appcast 的 Ed25519 签名验证更新，首次安装需绕过 Gatekeeper（Finder 右键打开，或 `xattr -dr com.apple.quarantine /Applications/collect.app`）；六项只配一部分会直接失败。本机 `sign.*` 凭据不写入仓库。
+
+本地验证构建（需要 `NSGO_UPDATES_KEY` 环境变量）：
+
+```sh
+NSGO_UPDATES_KEY=... mise exec -- nsgo build -target macos_arm64,android_arm64 -release-notes docs/releases/vX.Y.Z.md
+mise exec -- scripts/verify-release.sh X.Y.Z
+```
+
+首次带在线升级的版本需要用户手动安装一次；之后由 updater 自动升级。坏版本处理：先把对应 GitHub Release 标为 prerelease（或移除其 appcast 资产）让 `releases/latest` 回退到上一稳定版，再发布更高版本 hotfix；不要复用或移动已发布版本号。每次稳定发布必须同时包含 `appcast-macos_arm64.xml` 与 `appcast-android_arm64.xml`，任一缺失会让对应平台 feed 404。
+
 ## 架构
 
 ```
@@ -37,6 +52,7 @@ internal/app                     应用状态（signals/memos）与编排
   credentials.go                 Raindrop token / Telegram 凭据状态与导出路径
   rss_feeds.go                   RSS 订阅增删、OPML 导入导出、轮询间隔
   telegram.go                    gotd 登录桥接、Saved 增量补齐、缩略图预取/缓存
+  update.go                      updater.Status 到更新页视图的纯函数与检查/自动开关接线
   xpreview.go                    X/Twitter 链接预览后台回填
   wiring.go                      把应用状态接到 UI 各领域组件
   demo.go                        演示种子数据（仅空库首次启动）
@@ -52,8 +68,10 @@ internal/ui                      界面领域包（ui 组件 + 主题 token）
   sidebar/                       侧栏
   list/                          收件箱列表、移动端列表与底部页签
   detail/                        详情面板与预览
-  settings/                      设置 Dialog
+  settings/                      设置 Dialog（来源面板 + 更新分区）
 ```
+
+发布相关：`.github/workflows/release.yml` 负责签名构建、校验与发布 GitHub Release；`scripts/verify-release.sh`（`scripts/verifyrelease/`）离线校验 appcast 版本、长度、SHA-256 与 Ed25519 签名；`docs/releases/vX.Y.Z.md` 作为版本说明进入 appcast。
 
 设计依据：原型 `.pi/html`（scratch 区，借鉴 Folo / NetNewsWire / Capy Reader / Miniflux·Omnivore / NSGo Gallery 版式）、NSH/NSGo 设计规范（token、状态可见、桌面键盘优先、移动触控优先）。动效口径见 `DESIGN.md`。
 

@@ -15,6 +15,17 @@
 - 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；媒体内联预览（Raindrop cover / Telegram 缩略图自动下载）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次、可设定时轮询；摘要过短的条目自动抽全文）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工程：`Makefile`（`make fmt` 全仓 gofmt、`make package` 双端打包到 `dist/`）；mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
 
+### 在线升级（已完成，2026-12-16）
+
+- `nsgo.yaml` 增加 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥 `key: o3asPoaamW7qSqcOUvdfWpaPjaSuxh9lqw35MOp1mTI=`，key id `3d873488bfa3c91f`，`automatic: true`，`interval: 24h`，feed 默认 `releases/latest/download/`）。私钥只存本地 `.pi/secrets/nsgo-updates-key`（0600，gitignored）与 GitHub repo secret `NSGO_UPDATES_KEY`；不要提交进库，轮换会让旧客户端拒收新 appcast。
+- App 侧：`internal/app/update.go` 提供 `updateViewState` 纯函数（Self / Page / Store / Development / Channel / Unavailable、可用版本/notes、下载/安装进度、上次检查）与 `updateView` / `checkUpdates` / `setAutoUpdateChecks`；`wiring.go` 传入 `settingsui.UpdateProps`；自动检查开关用本地 `updateAuto` signal 保证 macOS 原生偏好与 Android 分区存储切换后界面即时刷新。
+- 设置页：`internal/ui/settings/update.go` 新增第 4 分区「更新」（`PaneUpdate`，桌面导航项 + 移动总览行 + 详情页），展示当前版本、在线升级状态/版本说明/上次检查/检查更新按钮、自动检查开关、进度条/百分比与能力说明；开发/商店/渠道构建禁用按钮并显示原因。macOS 默认应用菜单在 Sparkle 启用后自带 `Check for Updates…`（未自定义应用菜单）；Android 自动检查由 NSGo backend `updater.CheckDaily` 负责。
+- 发布：`.github/workflows/release.yml`（tag `v*` 或 `workflow_dispatch`；校验 tag 与 `nsgo.yaml` 版本一致；检查签名 secrets；`nsgo check` + `nsgo test`；带 `-sign`/`-keystore`/`-key-alias`/`-release-notes` 构建双端；`scripts/verify-release.sh` 校验；创建非 prerelease GitHub Release 上传 `dist/releases/*.*`）。`scripts/verify-release.sh` 调用 `scripts/verifyrelease/main.go` 校验两个 appcast 的版本、长度、SHA-256 与 Ed25519 签名；`docs/releases/v0.1.0.md` 是当前版本说明。
+- 验证：`nsgo check` 通过；`nsgo test` 123 passed（新增 `TestUpdateViewState` 纯函数矩阵、`TestSettingsUpdatePaneCheckAndAuto`、`TestSettingsUpdatePaneAvailableState`、`TestSettingsUpdatePaneUnavailableCapability`，并扩展设置页 Tab 键盘导航与截图用例）；用本地 `NSGO_UPDATES_KEY` 构建双端成功产出 `appcast-macos_arm64.xml` / `appcast-android_arm64.xml` 与签名，`mise exec -- scripts/verify-release.sh 0.1.0` 验证两个安装包 SHA-256/Ed25519 通过；macOS 截图 `desktop-settings-update.png`、`mobile-settings-update.png` 已目检。
+- Android 签名已配置：本地生成固定 release keystore `.pi/secrets/android-release.p12`（PKCS12，alias `collect`，密码在 `.pi/secrets/android-*-password.txt`，base64 在 `.pi/secrets/android-release.p12.b64`，均 0600/gitignored），已写入 GitHub repo secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_PASSWORD`；带 `-keystore .pi/secrets/android-release.p12 -key-alias collect` 构建 APK 不再出现 debug key 警告，`verify-release.sh` 通过。**务必离线备份 keystore 与密码；丢失后已安装用户无法原地升级。**
+- Apple 签名与公证 secrets 为可选项（本机 `security find-identity -v -p codesigning` 0 identities，无 Developer ID 证书/notary API key）：六项（`APPLE_SIGN_IDENTITY`、`APPLE_CERT_P12_BASE64`、`APPLE_CERT_PASSWORD`、`NSGO_NOTARY_KEY`、`NSGO_NOTARY_KEY_ID`、`NSGO_NOTARY_ISSUER`）全配齐则 Developer ID 签名 + 公证；全留空则 workflow 构建 ad-hoc 签名、未公证 macOS 包供个人自用（Sparkle 仍校验 appcast Ed25519 签名；首次安装需右键打开或 `xattr -dr com.apple.quarantine /Applications/collect.app`）；只配一部分会失败。
+- 尚未创建 GitHub Release/tag，未做真机端到端升级与回滚演练（无 Apple 签名凭据/设备）。首个带 updater 的版本需手动安装一次。回滚：把坏 Release 标 prerelease 或移除其 appcast 资产，再发更高版本 hotfix，不复用版本号。
+
 ## 未做事项（按优先级）
 
 ### P0-1 Telegram 直连登录（补齐版）✅ 已完成并真机验证（2026-12-16）

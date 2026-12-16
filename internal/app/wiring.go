@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -107,12 +108,17 @@ func (a *app) settingsDialogProps() settingsui.Props {
 			}
 			a.closeSettings()
 		},
-		Message:    func() string { return a.settingsMsg.Get() },
-		OnClose:    a.closeSettings,
-		SetEditing: a.setEditing,
+		Compact:     func() bool { return a.compact.Get() },
+		Pane:        func() string { return a.settingsPane.Get() },
+		SetPane:     func(v string) { a.settingsPane.Set(v) },
+		Message:     func() string { return a.settingsMsg.Get() },
+		MessagePane: func() string { return a.settingsMsgPane.Get() },
+		OnClose:     a.closeSettings,
+		SetEditing:  a.setEditing,
 		Token: settingsui.TokenProps{
 			Draft:     func() string { return a.tokenDraft.Get() },
 			SetDraft:  func(v string) { a.tokenDraft.Set(v) },
+			State:     func() string { return a.tokenState.Get() },
 			StateText: a.tokenStateText,
 			Saved:     func() bool { return a.secretSaved.Get() },
 			OnSave:    func() { a.saveRaindropToken(a.tokenDraft.Get()) },
@@ -121,6 +127,9 @@ func (a *app) settingsDialogProps() settingsui.Props {
 		Telegram: settingsui.TelegramProps{
 			StateText:        a.telegramLoginStateText,
 			ShowLoginForm:    func() bool { return !a.telegramLoggedIn() || !a.tgCredsSaved.Get() },
+			CredsSaved:       func() bool { return a.tgCredsSaved.Get() },
+			EditingCreds:     func() bool { return a.tgEditingCreds.Get() },
+			OnEditCreds:      func() { a.tgEditingCreds.Set(true) },
 			APIIDDraft:       func() string { return a.tgAPIIDDraft.Get() },
 			SetAPIIDDraft:    func(v string) { a.tgAPIIDDraft.Set(v) },
 			APIHashDraft:     func() string { return a.tgAPIHashDraft.Get() },
@@ -153,16 +162,24 @@ func (a *app) settingsDialogProps() settingsui.Props {
 				return rows
 			},
 			URLDraft:         func() string { return a.rssURLDraft.Get() },
-			SetURLDraft:      func(v string) { a.rssURLDraft.Set(v) },
+			SetURLDraft:      func(v string) { a.rssURLDraft.Set(v); a.rssFeedMsg.Set("") },
 			TitleDraft:       func() string { return a.rssTitleDraft.Get() },
-			SetTitleDraft:    func(v string) { a.rssTitleDraft.Set(v) },
+			SetTitleDraft:    func(v string) { a.rssTitleDraft.Set(v); a.rssFeedMsg.Set("") },
 			IntervalDraft:    func() string { return a.rssIntervalDraft.Get() },
-			SetIntervalDraft: func(v string) { a.rssIntervalDraft.Set(v) },
+			SetIntervalDraft: func(v string) { a.rssIntervalDraft.Set(v); a.rssIntervalMsg.Set("") },
 			OnAdd:            a.addFeed,
 			OnDelete:         a.deleteFeed,
 			OnPickOPML:       a.pickOPML,
 			OnExportOPML:     a.exportOPML,
 			OnSaveInterval:   a.saveRSSInterval,
+			IntervalSaved:    func() string { return strconv.Itoa(a.cfg.RSSPollIntervalMinutes) },
+			FeedMessage:      func() string { return a.rssFeedMsg.Get() },
+			IntervalMessage:  func() string { return a.rssIntervalMsg.Get() },
+		},
+		Update: settingsui.UpdateProps{
+			View:         a.updateView,
+			OnCheck:      a.checkUpdates,
+			OnAutoChecks: a.setAutoUpdateChecks,
 		},
 	}
 }
