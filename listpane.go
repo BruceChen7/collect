@@ -178,13 +178,23 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 		return list[i]
 	}
 	return core.View{
+		OnPress: func(core.PressEvent) {
+			list := a.filtered.Get()
+			i := core.Untracked(cx, row.Index)
+			if i >= 0 && i < len(list) {
+				a.selectKey(list[i].Key())
+			}
+		},
 		Style: core.Style{
 			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
 			Width:   core.Pct(100),
 			Padding: core.Symmetric(10, 10), CornerRadius: 10,
 		},
 		StyleFunc: func() core.Style {
-			st := core.Style{}
+			st := core.Style{
+				Hover:  &core.Style{Background: cx.Palette().SurfaceHover},
+				Active: &core.Style{Background: cx.Palette().SurfacePressed},
+			}
 			if a.sel.Get() == item().Key() {
 				st.Background = cx.Palette().Selection
 			}

@@ -366,6 +366,17 @@ func TestCopyLinkFeedbackWording(t *testing.T) {
 	}
 }
 
+func TestDesktopSingleClickSelectsRow(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+
+	app.Press("text:在京都拍的清晨照片（自己发的图片消息）")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:4755") })
+}
+
 func TestOriginalLinkCardOpensURL(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
