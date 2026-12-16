@@ -279,6 +279,7 @@ func (a *app) syncTelegramLive() bool {
 				a.tgAuthorized.Set(true)
 				a.tgStep.Set(tgStepDone)
 				a.setFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条。", len(items), added))
+				a.startXPreviewEnrichment()
 				go func() {
 					if serr := a.updateSettings(func(s *settings) {
 						s.TelegramSyncCursor = newCursor
@@ -315,6 +316,9 @@ func (a *app) syncTelegramLive() bool {
 					msg += fmt.Sprintf("（已保留本次拉到的 %d 条，下次同步会补齐剩余）", len(items))
 				}
 				a.setFeedback(msg)
+			}
+			if len(items) > 0 {
+				a.startXPreviewEnrichment()
 			}
 			a.finishTelegramOp()
 			a.maybeDownloadSelectedThumb()
@@ -731,11 +735,18 @@ func (a *app) maybeDownloadSelectedThumb() {
 	}
 }
 
-func (a *app) maybeDownloadTelegramThumb(it model.Item) {
-	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
-		return
+func telegramThumbEligible(it model.Item) bool {
+	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" || it.Media[0].URL != "" {
+		return false
 	}
-	if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+	if it.Kind == model.KindImage || it.Kind == model.KindVideo {
+		return true
+	}
+	return it.Kind == model.KindLink && strings.HasPrefix(it.Media[0].MIME, "image/")
+}
+
+func (a *app) maybeDownloadTelegramThumb(it model.Item) {
+	if !telegramThumbEligible(it) {
 		return
 	}
 	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
@@ -788,10 +799,7 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 func (a *app) thumbPrefetchCandidates() []model.Item {
 	var out []model.Item
 	for _, it := range a.st.Items() {
-		if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
-			continue
-		}
-		if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+		if !telegramThumbEligible(it) {
 			continue
 		}
 		if id, err := strconv.Atoi(it.ExternalID); err != nil || id <= 0 {

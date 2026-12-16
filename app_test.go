@@ -2313,6 +2313,14 @@ func TestTelegramDisplayHelpers(t *testing.T) {
 	if got := mediaSummaryHint(model.Item{Source: model.SourceRaindrop, Kind: model.KindFile, Media: []model.Media{{MIME: "application/pdf"}}}); got != "该媒体暂无内联预览。" {
 		t.Fatalf("other media hint = %q", got)
 	}
+	linkPreview := model.Item{Kind: model.KindLink, Media: []model.Media{{URL: "https://pbs.twimg.com/card_img/test.jpg", MIME: "image/jpeg"}}}
+	if got := mediaSummaryHint(linkPreview); got != "上方为链接预览图。" {
+		t.Fatalf("link preview hint = %q", got)
+	}
+	tgLinkThumb := model.Item{Source: model.SourceTelegram, Kind: model.KindLink, Media: []model.Media{{MIME: "image/jpeg"}}}
+	if got := mediaSummaryHint(tgLinkThumb); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+		t.Fatalf("telegram link thumb hint = %q", got)
+	}
 	if got := domainInitial("例子.com"); got != "例" {
 		t.Fatalf("domainInitial unicode = %q", got)
 	}
@@ -2445,5 +2453,81 @@ func TestTelegramThumbPrefetchFillsList(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("prefetch thumb mode = %o, want 600", perm)
+	}
+}
+
+func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
+	orig := fetchXPreview
+	var calls atomic.Int32
+	fetchXPreview = func(_ context.Context, _ *http.Client, raw string) (sources.LinkPreview, error) {
+		calls.Add(1)
+		if !strings.Contains(raw, "x.com/dingyi/status/2133048723819430118") {
+			return sources.LinkPreview{}, errors.New("unexpected url")
+		}
+		return sources.LinkPreview{
+			Title:  "Ding (@dingyi)",
+			Body:   "OpenKodo 速度还可以，比 OpenCode Go 便宜一半。\n\nhttps://openkodo.ai/",
+			Author: "Ding (@dingyi)",
+			URL:    "https://x.com/dingyi/status/2133048723819430118",
+			Media:  &model.Media{URL: "https://pbs.twimg.com/card_img/test.jpg", MIME: "image/jpeg", Width: 800, Height: 419},
+		}, nil
+	}
+	t.Cleanup(func() { fetchXPreview = orig })
+
+	rawURL := "https://x.com/dingyi/status/2133048723819430118?a=o3sBuCuI99mgtU7bXt4&s=35"
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceTelegram, ExternalID: "10020", Kind: model.KindLink,
+				Title: rawURL, Body: rawURL, URL: rawURL, Unread: true, Starred: true,
+				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+			}})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "Ding (@dingyi)")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:rowThumb-telegram-10020") })
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:OpenKodo 速度还可以，比 OpenCode Go 便宜一半。")
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("preview fetch calls = %d, want 1", calls.Load())
+	}
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	st, err := store.Open(filepath.Join(dataDir, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.Item
+	for _, it := range st.Items() {
+		if it.Key() == "telegram:10020" {
+			got = it
+		}
+	}
+	if got.Title != "Ding (@dingyi)" || got.Author != "Ding (@dingyi)" {
+		t.Fatalf("title/author = %q / %q", got.Title, got.Author)
+	}
+	if !strings.Contains(got.Body, "OpenKodo") || !strings.Contains(got.Body, "https://openkodo.ai/") {
+		t.Fatalf("body = %q", got.Body)
+	}
+	if got.URL != "https://x.com/dingyi/status/2133048723819430118" {
+		t.Fatalf("canonical url = %q", got.URL)
+	}
+	if len(got.Media) != 1 || got.Media[0].URL != "https://pbs.twimg.com/card_img/test.jpg" || got.Media[0].Width != 800 || got.Media[0].Height != 419 {
+		t.Fatalf("media = %+v", got.Media)
+	}
+	if !got.Starred || !got.Unread {
+		t.Fatalf("local state lost: starred=%v unread=%v", got.Starred, got.Unread)
 	}
 }

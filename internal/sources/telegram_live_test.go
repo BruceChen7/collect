@@ -453,3 +453,61 @@ func TestLargestPhotoSizeMixedScores(t *testing.T) {
 		t.Fatalf("photo size wins: %dx%d, want 1280x960", w, h)
 	}
 }
+
+func TestMapTelegramMessageWebPagePreview(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	photo := &tg.Photo{
+		ID: 11, AccessHash: 22, FileReference: []byte("ref"),
+		Sizes: []tg.PhotoSizeClass{
+			&tg.PhotoSize{Type: "m", W: 320, H: 240},
+			&tg.PhotoSize{Type: "x", W: 1280, H: 960},
+		},
+	}
+	webPage := &tg.MessageMediaWebPage{Webpage: &tg.WebPage{
+		URL:         "https://example.com/article",
+		Title:       "Article Title",
+		Description: "Article summary",
+		Author:      "Alice",
+		Photo:       photo,
+	}}
+	msg := &tg.Message{ID: 31, Date: 1699000000, Message: "https://example.com/article", Media: webPage}
+	it, ok := MapTelegramMessage(msg, now)
+	if !ok {
+		t.Fatal("webpage message not mapped")
+	}
+	if it.Kind != model.KindLink || it.URL != "https://example.com/article" {
+		t.Fatalf("kind/url = %q/%q", it.Kind, it.URL)
+	}
+	if it.Title != "Article Title" || it.Body != "Article summary" || it.Author != "Alice" {
+		t.Fatalf("title/body/author = %q / %q / %q", it.Title, it.Body, it.Author)
+	}
+	if len(it.Media) != 1 || it.Media[0].MIME != "image/jpeg" || it.Media[0].Width != 1280 || it.Media[0].Height != 960 || it.Media[0].URL != "" {
+		t.Fatalf("media = %+v", it.Media)
+	}
+	loc, ok := TelegramThumbLocation(msg)
+	if !ok {
+		t.Fatal("webpage thumbnail location missing")
+	}
+	pl, isPhoto := loc.(*tg.InputPhotoFileLocation)
+	if !isPhoto || pl.ID != 11 || pl.AccessHash != 22 || pl.ThumbSize != "m" {
+		t.Fatalf("location = %+v", loc)
+	}
+
+	commentary := &tg.Message{ID: 32, Date: 1699000000, Message: "我的备注 https://example.com/article", Media: webPage}
+	it, ok = MapTelegramMessage(commentary, now)
+	if !ok {
+		t.Fatal("commentary webpage message not mapped")
+	}
+	if it.Title != "我的备注 https://example.com/article" || it.Body != "我的备注 https://example.com/article" {
+		t.Fatalf("commentary title/body overwritten: %q / %q", it.Title, it.Body)
+	}
+	if len(it.Media) != 1 {
+		t.Fatalf("commentary media = %+v", it.Media)
+	}
+
+	pending := &tg.Message{ID: 33, Date: 1699000000, Message: "https://x.com/a/status/1", Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPagePending{URL: "https://x.com/a/status/1"}}}
+	it, ok = MapTelegramMessage(pending, now)
+	if !ok || it.Kind != model.KindLink || it.URL != "https://x.com/a/status/1" {
+		t.Fatalf("pending = %+v ok=%v", it, ok)
+	}
+}

@@ -72,6 +72,8 @@ type app struct {
 	tgPrefetchCancel context.CancelFunc
 	tgPrefetchSeq    int
 	tgPrefetchBusy   bool
+	xPreviewBusy     bool
+	xPreviewTried    map[string]bool
 	rssLastSync      time.Time
 	rssIntervalDraft *core.Signal[string]
 	busyRaindrop     *core.Signal[bool]
@@ -237,6 +239,7 @@ func Root(cx *core.Scope) core.Node {
 
 	a.refreshTokenState()
 	a.refreshTelegramState()
+	a.startXPreviewEnrichment()
 	if it := a.selected.Get(); it != nil {
 		a.maybeDownloadTelegramThumb(*it)
 	}
@@ -627,6 +630,7 @@ func (a *app) finishTelegramImport(items []model.Item, err error, onSuccess func
 	}
 	added := a.st.Upsert(items)
 	a.refresh()
+	a.startXPreviewEnrichment()
 	msg := fmt.Sprintf("Telegram 导入完成：共 %d 条，新增 %d 条。", len(items), added)
 	a.setFeedback(msg)
 	if onSuccess != nil {
