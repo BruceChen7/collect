@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -43,6 +44,7 @@ type settings struct {
 	TelegramSyncSeeded bool           `json:"telegram_sync_seeded,omitempty"`
 	Feeds              []feedSettings `json:"feeds,omitempty"`
 	FeedsSeeded        bool           `json:"feeds_seeded,omitempty"`
+	RSSPollIntervalMinutes int `json:"rss_poll_interval_minutes,omitempty"`
 }
 
 func feedSettingsFromSource(f sources.Feed) feedSettings {
@@ -469,6 +471,46 @@ func (a *app) pickOPML() {
 	})
 }
 
+func (a *app) saveRSSInterval() {
+	text := strings.TrimSpace(a.rssIntervalDraft.Get())
+	minutes, err := parsePollInterval(text)
+	if err != nil {
+		a.setFeedback("RSS 定时轮询保存失败：间隔必须是 0 或正整数分钟。")
+		return
+	}
+	cx := a.cx
+	go func() {
+		err := a.updateSettings(func(s *settings) {
+			s.RSSPollIntervalMinutes = minutes
+		})
+		cx.Post(func() {
+			if err != nil {
+				a.setFeedback("RSS 定时轮询保存失败：" + err.Error())
+				return
+			}
+			a.cfg.RSSPollIntervalMinutes = minutes
+			a.rssIntervalDraft.Set(strconv.Itoa(minutes))
+			if minutes == 0 {
+				a.setFeedback("RSS 定时轮询已关闭。")
+				return
+			}
+			a.setFeedback("RSS 定时轮询已设为每 " + strconv.Itoa(minutes) + " 分钟。")
+		})
+	}()
+}
+
+func parsePollInterval(text string) (int, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid interval %q", text)
+	}
+	return n, nil
+}
+
 func (a *app) exportOPML() {
 	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
 	feeds := make([]sources.Feed, 0, len(snapshot))
@@ -819,6 +861,18 @@ func (a *app) settingsDialog(cx *core.Scope) core.Node {
 					ui.Button{
 						Text: "导出 OPML", Variant: ui.ButtonSecondary, TestID: "exportOPML",
 						OnPress: a.exportOPML,
+					},
+					ui.Input{
+						TestID:      "rssInterval",
+						Placeholder: "定时轮询间隔（分钟，0=关闭）",
+						Value:       func() string { return a.rssIntervalDraft.Get() },
+						OnChange:    func(s string) { a.rssIntervalDraft.Set(s) },
+						OnFocus:     func() { a.editing.Set(true) },
+						OnBlur:      func() { a.editing.Set(false) },
+					},
+					ui.Button{
+						Text: "保存轮询间隔", Variant: ui.ButtonSecondary, TestID: "saveRSSInterval",
+						OnPress: a.saveRSSInterval,
 					},
 				},
 			},

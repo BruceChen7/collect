@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-shiori/go-readability"
 
 	"collect/internal/model"
 )
@@ -26,7 +29,8 @@ type Feed struct {
 // RSS polls feeds directly: no feed-reader backend. It speaks RSS 2.0, Atom
 // and JSON Feed, sends conditional GETs, and treats 304 as "nothing new".
 type RSS struct {
-	HTTP *http.Client
+	HTTP            *http.Client
+	ExtractFullText bool
 }
 
 func (a *RSS) Source() model.Source { return model.SourceRSS }
@@ -71,7 +75,14 @@ func (a *RSS) Fetch(ctx context.Context, f *Feed) ([]model.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseFeed(data, f.Title, f.URL)
+	items, err := ParseFeed(data, f.Title, f.URL)
+	if err != nil {
+		return nil, err
+	}
+	if a.ExtractFullText {
+		a.extractFullTexts(ctx, client, items)
+	}
+	return items, nil
 }
 
 // ParseFeed decodes one feed document (RSS 2.0, Atom, or JSON Feed) into
@@ -374,4 +385,52 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (a *RSS) extractFullTexts(ctx context.Context, client *http.Client, items []model.Item) {
+	done := 0
+	for i := range items {
+		if done >= 10 {
+			break
+		}
+		if len(items[i].Body) >= 600 || !strings.HasPrefix(items[i].URL, "http") {
+			continue
+		}
+		done++
+		actx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		text, err := extractArticleText(actx, client, items[i].URL)
+		cancel()
+		if err == nil && len(text) > len(items[i].Body) {
+			items[i].Body = text
+		}
+	}
+}
+
+func extractArticleText(ctx context.Context, client *http.Client, rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "collect/0.1 rss-reader (+local-first collector)")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("article %s: %s", rawURL, resp.Status)
+	}
+	art, err := readability.FromReader(io.LimitReader(resp.Body, 4<<20), u)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(art.TextContent)
+	if text == "" {
+		text = stripHTML(art.Content)
+	}
+	return text, nil
 }

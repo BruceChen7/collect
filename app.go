@@ -66,6 +66,8 @@ type app struct {
 	tgLogin         *telegramLogin
 	tgAutoSynced    bool
 	tgThumbBusy    bool
+	rssLastSync      time.Time
+	rssIntervalDraft *core.Signal[string]
 	busyRaindrop   *core.Signal[bool]
 	busyRSS        *core.Signal[bool]
 	busyTelegram   *core.Signal[bool]
@@ -148,10 +150,14 @@ func Root(cx *core.Scope) core.Node {
 	a.secretSaved = core.NewSignal(cx, false)
 	a.telegramPath = core.NewSignal(cx, pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath))
 	a.tgSessionSaved = core.NewSignal(cx, false)
+	a.rssIntervalDraft = core.NewSignal(cx, "0")
 	a.busyRaindrop = core.NewSignal(cx, false)
 	a.busyRSS = core.NewSignal(cx, false)
 	a.busyTelegram = core.NewSignal(cx, false)
 	a.searchRef = &core.Ref{}
+	if a.cfg.RSSPollIntervalMinutes > 0 {
+		a.rssIntervalDraft.Set(fmt.Sprint(a.cfg.RSSPollIntervalMinutes))
+	}
 	a.tgAuthorized = core.NewSignal(cx, false)
 	a.tgCredsSaved = core.NewSignal(cx, false)
 	a.tgStep = core.NewSignal(cx, tgStepIdle)
@@ -229,6 +235,9 @@ func Root(cx *core.Scope) core.Node {
 	}
 	if autoRSSOnLaunch {
 		a.syncRSS(true)
+	}
+	if autoRSSOnLaunch {
+		go a.rssPollLoop()
 	}
 
 	return core.View{
@@ -440,6 +449,28 @@ type feedValidators struct {
 	lastModified string
 }
 
+func rssPollDue(last time.Time, intervalMinutes int, now time.Time) bool {
+	if intervalMinutes <= 0 {
+		return false
+	}
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) >= time.Duration(intervalMinutes)*time.Minute
+}
+
+func (a *app) rssPollLoop() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.cx.Post(func() {
+			if rssPollDue(a.rssLastSync, a.cfg.RSSPollIntervalMinutes, time.Now()) {
+				a.syncRSS(true)
+			}
+		})
+	}
+}
+
 func (a *app) syncRSS(auto bool) {
 	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
 	if len(snapshot) == 0 {
@@ -456,12 +487,13 @@ func (a *app) syncRSS(auto bool) {
 	}
 	a.rssBusy = true
 	a.busyRSS.Set(true)
+	a.rssLastSync = time.Now()
 	if !auto {
 		a.setStatus("正在轮询 RSS…")
 	}
 	cx := a.cx
 	go func() {
-		adapter := &sources.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
+		adapter := &sources.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}, ExtractFullText: true}
 		var all []model.Item
 		var firstErr error
 		failures := 0

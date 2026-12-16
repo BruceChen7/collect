@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,5 +191,53 @@ func TestTelegramImportRichText(t *testing.T) {
 	}
 	if items[1].Kind != model.KindImage || items[1].Media[0].URL != "photos/IMG_2041.jpg" {
 		t.Fatalf("photo item wrong: %+v", items[1])
+	}
+}
+
+func TestRSSFetchExtractsFullText(t *testing.T) {
+	var article2Hits atomic.Int32
+	para := "This is a long article paragraph with enough substantial body text for readability extraction to keep. "
+	var sb strings.Builder
+	for i := 0; i < 8; i++ {
+		sb.WriteString("<p>" + para + "</p>")
+	}
+	articleHTML := "<html><head><title>Story One</title></head><body><article><h1>Story One</h1>" + sb.String() + "</article></body></html>"
+	longBody := strings.Repeat("long encoded body text. ", 40)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>`+
+			`<item><title>Short One</title><link>http://`+r.Host+`/article-1</link><guid>one</guid><description>short summary</description></item>`+
+			`<item><title>Long Two</title><link>http://`+r.Host+`/article-2</link><guid>two</guid><description>ignored</description><content:encoded><![CDATA[`+longBody+`]]></content:encoded></item>`+
+			`</channel></rss>`)
+	})
+	mux.HandleFunc("/article-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, articleHTML)
+	})
+	mux.HandleFunc("/article-2", func(w http.ResponseWriter, r *http.Request) {
+		article2Hits.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, articleHTML)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	adapter := &RSS{ExtractFullText: true}
+	items, err := adapter.Fetch(context.Background(), &Feed{URL: srv.URL + "/feed.xml", Title: "F"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %d", len(items))
+	}
+	if !strings.Contains(items[0].Body, "long article paragraph") {
+		t.Fatalf("item0 body not extracted: %q", items[0].Body)
+	}
+	if !strings.HasPrefix(items[1].Body, "long encoded body text.") || len(items[1].Body) < 600 {
+		t.Fatalf("item1 body changed: %q", items[1].Body)
+	}
+	if article2Hits.Load() != 0 {
+		t.Fatal("article-2 fetched despite long body")
 	}
 }

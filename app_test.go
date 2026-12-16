@@ -431,6 +431,62 @@ func TestScreenshotDetailCover(t *testing.T) {
 	app.Screenshot("desktop-detail-cover")
 }
 
+func TestRSSPollHelpers(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	if rssPollDue(now, 0, now) {
+		t.Fatal("interval 0 must never be due")
+	}
+	if rssPollDue(now, -5, now.Add(time.Hour)) {
+		t.Fatal("negative interval must never be due")
+	}
+	if !rssPollDue(time.Time{}, 30, now) {
+		t.Fatal("never synced must be due")
+	}
+	if rssPollDue(now.Add(-29*time.Minute), 30, now) {
+		t.Fatal("not yet due at 29m")
+	}
+	if !rssPollDue(now.Add(-30*time.Minute), 30, now) {
+		t.Fatal("due at exactly 30m")
+	}
+	if got, err := parsePollInterval(""); err != nil || got != 0 {
+		t.Fatalf("empty = %d/%v", got, err)
+	}
+	if got, err := parsePollInterval("15"); err != nil || got != 15 {
+		t.Fatalf("15 = %d/%v", got, err)
+	}
+	if _, err := parsePollInterval("-5"); err == nil {
+		t.Fatal("negative accepted")
+	}
+	if _, err := parsePollInterval("abc"); err == nil {
+		t.Fatal("non-numeric accepted")
+	}
+}
+
+func TestRSSIntervalSavePersists(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "RSS 订阅")
+	app.Type("id:rssInterval", "15")
+	app.Press("id:saveRSSInterval")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 定时轮询已设为每 15 分钟。")
+	})
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && s.RSSPollIntervalMinutes == 15
+	})
+}
+
 func TestScreenshotSyncBusy(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
