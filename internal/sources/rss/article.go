@@ -165,15 +165,29 @@ func restrictedDialContext(dialer *net.Dialer) func(ctx context.Context, network
 			}
 			return dialer.DialContext(ctx, network, address)
 		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, network, host)
+		lookupNet := "ip"
+		if network == "tcp4" {
+			lookupNet = "ip4"
+		} else if network == "tcp6" {
+			lookupNet = "ip6"
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, lookupNet, host)
 		if err != nil {
 			return nil, err
 		}
+		var dialErr error
 		for _, ip := range ips {
 			if isBlockedIP(ip) {
 				continue
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			dialErr = err
+		}
+		if dialErr != nil {
+			return nil, dialErr
 		}
 		return nil, fmt.Errorf("blocked non-public address for %s", host)
 	}

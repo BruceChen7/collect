@@ -151,6 +151,14 @@ func TestArticleExtractorBlocksPrivateHosts(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("blocked host reached server %d times", hits.Load())
 	}
+	localURL := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/post"
+	_, err = (&ArticleExtractor{HTTP: srv.Client()}).Extract(context.Background(), localURL)
+	if err == nil || !strings.Contains(err.Error(), "blocked non-public address") {
+		t.Fatalf("hostname extraction error = %v, want blocked non-public address", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocked hostname reached server %d times", hits.Load())
+	}
 	text, err := (&ArticleExtractor{HTTP: srv.Client(), AllowPrivateHosts: true}).Extract(context.Background(), srv.URL+"/post")
 	if err != nil || !strings.Contains(text, "long article paragraph") || hits.Load() != 1 {
 		t.Fatalf("allowed private host text=%q err=%v hits=%d", text, err, hits.Load())
