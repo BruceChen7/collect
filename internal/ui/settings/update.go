@@ -23,6 +23,7 @@ type UpdateView struct {
 	LastCheck    string
 	Downloading  bool
 	Installing   bool
+	Checking     bool
 	Progress     float64
 	ProgressText string
 }
@@ -67,7 +68,7 @@ func buildUpdateBody(cx *core.Scope, pg page, v UpdateView) core.Node {
 
 	versionCard := pg.groupCard(
 		row(core.Style{AlignItems: core.AlignCenter, Gap: 12},
-			iconTile(cx, lucide.RefreshCw, 32),
+			spinningIconTile(cx, lucide.RefreshCw, 32, func() bool { return v.Checking }),
 			col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 				pg.text("当前版本", 13, core.FontWeightSemibold, colors.Text),
 				pg.text(updateVersionText(v), 12, core.FontWeightNormal, colors.Muted),
@@ -77,7 +78,7 @@ func buildUpdateBody(cx *core.Scope, pg page, v UpdateView) core.Node {
 
 	statusRow := row(core.Style{AlignItems: core.AlignStart, Gap: 10},
 		core.View{Style: core.Style{Margin: core.Edges{Top: 5}}, Children: []core.Node{
-			statusDot(cx, func() bool { return v.Downloading || v.Installing }),
+			statusDot(cx, func() bool { return v.Downloading || v.Installing || v.Checking }),
 		}},
 		col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 			pg.text(v.StatusTitle, 13, core.FontWeightSemibold, colors.Text),
@@ -146,8 +147,10 @@ func buildUpdateBody(cx *core.Scope, pg page, v UpdateView) core.Node {
 
 	checkBtn := pg.button(ui.Button{
 		Text: "检查更新", Variant: ui.ButtonPrimary, Icon: lucide.Download, TestID: "checkUpdates",
-		Disabled: func() bool { return !v.CanCheck },
-		OnPress:  pg.p.Update.OnCheck,
+		Busy:      func() bool { return v.Checking },
+		BusyLabel: "检查中…",
+		Disabled:  func() bool { return !v.CanCheck },
+		OnPress:   pg.p.Update.OnCheck,
 	})
 	if pg.compact {
 		parts = append(parts, checkBtn)

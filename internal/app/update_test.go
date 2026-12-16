@@ -17,10 +17,11 @@ func TestUpdateViewState(t *testing.T) {
 	checked := time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC)
 
 	cases := []struct {
-		name  string
-		state updater.State
-		auto  bool
-		check func(t *testing.T, v settingsui.UpdateView)
+		name     string
+		state    updater.State
+		auto     bool
+		checking bool
+		check    func(t *testing.T, v settingsui.UpdateView)
 	}{
 		{
 			name:  "self fresh",
@@ -32,6 +33,20 @@ func TestUpdateViewState(t *testing.T) {
 				}
 				if !v.CanCheck || !v.CanAuto || !v.Auto {
 					t.Fatalf("fresh controls = %+v", v)
+				}
+			},
+		},
+		{
+			name:     "self checking",
+			state:    updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}},
+			auto:     true,
+			checking: true,
+			check: func(t *testing.T, v settingsui.UpdateView) {
+				if !v.Checking || v.StatusTitle != "正在检查更新" || v.RailStatus != "正在检查更新" {
+					t.Fatalf("checking = %+v", v)
+				}
+				if !v.CanCheck || !v.CanAuto {
+					t.Fatalf("checking controls = %+v", v)
 				}
 			},
 		},
@@ -175,12 +190,63 @@ func TestUpdateViewState(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := updateViewState(info, tc.state, tc.auto)
+			got := updateViewState(info, tc.state, tc.auto, tc.checking)
 			if got.Version != "0.1.0" || got.Build != "100" {
 				t.Fatalf("version = %+v", got)
 			}
 			tc.check(t, got)
 		})
+	}
+}
+
+func TestUpdateCheckAnswered(t *testing.T) {
+	base := updater.State{
+		Capability: updater.Capability{Managed: updater.ManagedSelf},
+		Available:  "0.2.0", Notes: "notes",
+		LastCheck: time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
+	}
+	if updateCheckAnswered(base, base) {
+		t.Fatal("identical state should not report an answer")
+	}
+	for _, tc := range []struct {
+		name string
+		mut  func(*updater.State)
+	}{
+		{"last check", func(s *updater.State) { s.LastCheck = s.LastCheck.Add(time.Second) }},
+		{"available", func(s *updater.State) { s.Available = "0.3.0" }},
+		{"notes", func(s *updater.State) { s.Notes = "other" }},
+		{"phase", func(s *updater.State) { s.Phase = updater.PhaseDownloading }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := base
+			tc.mut(&next)
+			if !updateCheckAnswered(base, next) {
+				t.Fatalf("%s change should report an answer: %+v", tc.name, next)
+			}
+		})
+	}
+}
+
+func TestWatchesUpdateAnswer(t *testing.T) {
+	wall := time.Date(2026, 12, 16, 10, 30, 0, 200_000_000, time.UTC)
+	self := updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}}
+	if !watchesUpdateAnswer(self, false, wall) {
+		t.Fatal("first self-managed check should wait for the updater state")
+	}
+	self.LastCheck = time.Date(2026, 12, 16, 10, 29, 0, 0, time.UTC)
+	if !watchesUpdateAnswer(self, false, wall) {
+		t.Fatal("check after an earlier second should wait for the updater state")
+	}
+	if watchesUpdateAnswer(self, true, wall) {
+		t.Fatal("native updater shows its own window and should not wait for the state")
+	}
+	self.LastCheck = time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC)
+	if watchesUpdateAnswer(self, false, wall) {
+		t.Fatal("last check in the same second cannot be told apart and should not wait")
+	}
+	page := updater.State{Capability: updater.Capability{Managed: updater.ManagedPage}}
+	if watchesUpdateAnswer(page, false, wall) {
+		t.Fatal("store page handoff should not wait for the updater state")
 	}
 }
 
@@ -205,6 +271,39 @@ func TestSettingsUpdatePaneCheckAndAuto(t *testing.T) {
 	}
 	app.Press("id:autoUpdateSwitch")
 	waitText(t, app, "自动检查已关闭")
+}
+
+func TestSettingsUpdatePaneCheckDebouncesRepeatedPresses(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterSelf, AutomaticChecks: true}),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "update")
+	waitText(t, app, "尚未检查更新")
+
+	checkBusy := func() bool { return app.Find("id:checkUpdates").Props.Busy }
+	app.Press("id:checkUpdates")
+	app.WaitUntil(3*time.Second, checkBusy)
+	waitText(t, app, "正在检查更新")
+	app.Press("id:checkUpdates")
+	app.Press("id:checkUpdates")
+	app.Settle()
+	if len(app.UpdateChecks) != 1 {
+		t.Fatalf("repeated presses while checking made %d checks, want 1", len(app.UpdateChecks))
+	}
+	app.WaitUntil(3*time.Second, func() bool { return !checkBusy() })
+	if len(app.UpdateChecks) != 1 {
+		t.Fatalf("busy expiry started a check: %v", app.UpdateChecks)
+	}
+
+	app.Advance(time.Second)
+	app.Press("id:checkUpdates")
+	app.WaitUntil(3*time.Second, func() bool { return len(app.UpdateChecks) == 2 })
+	if len(app.UpdateChecks) != 2 {
+		t.Fatalf("button did not check again after busy cleared: %v", app.UpdateChecks)
+	}
 }
 
 func TestSettingsUpdatePaneAvailableState(t *testing.T) {

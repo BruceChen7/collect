@@ -37,11 +37,12 @@ func updateAutoRail(auto bool) string {
 	return "自动检查已关闭"
 }
 
-func updateViewState(info core.AppInfo, st updater.State, auto bool) settingsui.UpdateView {
+func updateViewState(info core.AppInfo, st updater.State, auto, checking bool) settingsui.UpdateView {
 	v := settingsui.UpdateView{
 		Version:   info.Version,
 		Build:     info.Build,
 		LastCheck: formatUpdateCheck(st.LastCheck),
+		Checking:  checking,
 	}
 	capability := st.Capability
 	switch capability.Managed {
@@ -70,20 +71,26 @@ func updateViewState(info core.AppInfo, st updater.State, auto bool) settingsui.
 			v.ProgressText = "更新包已就绪，请在系统提示中完成安装"
 		default:
 			v.CanCheck = true
-			switch {
-			case st.Available != "":
-				v.StatusTitle = "发现新版本 " + displayUpdateVersion(st.Available)
-				v.StatusDetail = "点击「检查更新」查看版本说明并安装；升级不会改动本机收藏与设置。"
-				v.RailStatus = "有新版 " + displayUpdateVersion(st.Available)
-				v.Notes = strings.TrimSpace(st.Notes)
-			case st.LastCheck.IsZero():
-				v.StatusTitle = "尚未检查更新"
-				v.StatusDetail = "每天最多自动检查一次，只请求版本清单，不上传任何数据。"
-				v.RailStatus = updateAutoRail(auto)
-			default:
-				v.StatusTitle = "已是最新版本"
-				v.StatusDetail = "上次检查：" + formatUpdateCheck(st.LastCheck) + "。有新版本时会在此提示。"
-				v.RailStatus = updateAutoRail(auto)
+			if checking {
+				v.StatusTitle = "正在检查更新"
+				v.StatusDetail = "正在获取最新版本清单，请稍候。"
+				v.RailStatus = "正在检查更新"
+			} else {
+				switch {
+				case st.Available != "":
+					v.StatusTitle = "发现新版本 " + displayUpdateVersion(st.Available)
+					v.StatusDetail = "点击「检查更新」查看版本说明并安装；升级不会改动本机收藏与设置。"
+					v.RailStatus = "有新版 " + displayUpdateVersion(st.Available)
+					v.Notes = strings.TrimSpace(st.Notes)
+				case st.LastCheck.IsZero():
+					v.StatusTitle = "尚未检查更新"
+					v.StatusDetail = "每天最多自动检查一次，只请求版本清单，不上传任何数据。"
+					v.RailStatus = updateAutoRail(auto)
+				default:
+					v.StatusTitle = "已是最新版本"
+					v.StatusDetail = "上次检查：" + formatUpdateCheck(st.LastCheck) + "。有新版本时会在此提示。"
+					v.RailStatus = updateAutoRail(auto)
+				}
 			}
 		}
 	case updater.ManagedPage:
@@ -116,7 +123,7 @@ func updateViewState(info core.AppInfo, st updater.State, auto bool) settingsui.
 }
 
 func (a *app) updateView() settingsui.UpdateView {
-	return updateViewState(core.App(), updater.Status(a.cx), a.updateAuto.Get())
+	return updateViewState(core.App(), updater.Status(a.cx), a.updateAuto.Get(), a.updateChecking.Get())
 }
 
 func (a *app) syncUpdateAuto() {
@@ -127,8 +134,87 @@ func (a *app) syncUpdateAuto() {
 	a.updateAutoReady = true
 }
 
+const (
+	updateCheckMinFeedback = 700 * time.Millisecond
+	updateCheckTimeout     = 32 * time.Second
+)
+
+func updateCheckAnswered(before, after updater.State) bool {
+	return !before.LastCheck.Equal(after.LastCheck) ||
+		before.Available != after.Available ||
+		before.Notes != after.Notes ||
+		before.Phase != after.Phase
+}
+
+func watchesUpdateAnswer(st updater.State, native bool, wall time.Time) bool {
+	if st.Capability.Managed != updater.ManagedSelf || native {
+		return false
+	}
+	return st.LastCheck.IsZero() || st.LastCheck.Unix() != wall.Unix()
+}
+
 func (a *app) checkUpdates() {
-	updater.Check(a.cx)
+	if a.updateChecking.Get() {
+		return
+	}
+	a.updateChecking.Set(true)
+	a.cx.Run(func() {
+		started := a.cx.Now()
+		base := updater.Status(a.cx)
+		native := core.UpdaterStatus(a.cx).NativePreferences
+		watchAnswer := watchesUpdateAnswer(base, native, a.cx.WallTime())
+
+		var (
+			stopWatch func()
+			stopMin   func() bool
+			stopMax   func() bool
+			finished  bool
+			answered  bool
+		)
+		finish := func() {
+			if finished {
+				return
+			}
+			finished = true
+			if stopWatch != nil {
+				stopWatch()
+			}
+			if stopMin != nil {
+				stopMin()
+			}
+			if stopMax != nil {
+				stopMax()
+			}
+			a.updateChecking.Set(false)
+		}
+		finishAfterMin := func() {
+			if finished {
+				return
+			}
+			if remaining := updateCheckMinFeedback - a.cx.Now().Sub(started); remaining > 0 {
+				if stopMin == nil {
+					stopMin = a.cx.AfterFunc(remaining, finish)
+				}
+				return
+			}
+			finish()
+		}
+
+		if watchAnswer {
+			stopWatch = a.cx.Effect(func() {
+				cur := updater.Status(a.cx)
+				if answered || finished || !updateCheckAnswered(base, cur) {
+					return
+				}
+				answered = true
+				a.cx.Post(finishAfterMin)
+			})
+			stopMax = a.cx.AfterFunc(updateCheckTimeout, finish)
+		} else {
+			stopMin = a.cx.AfterFunc(updateCheckMinFeedback, finish)
+		}
+		updater.Check(a.cx)
+	})
 }
 
 func (a *app) setAutoUpdateChecks(on bool) {
