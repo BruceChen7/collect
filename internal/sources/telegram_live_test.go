@@ -412,6 +412,31 @@ func TestTelegramThumbLocation(t *testing.T) {
 	}
 }
 
+func TestChooseThumbSizeVariants(t *testing.T) {
+	ps := func(typ string, w, h int) tg.PhotoSizeClass { return &tg.PhotoSize{Type: typ, W: w, H: h} }
+	prog := func(typ string, w int) tg.PhotoSizeClass {
+		return &tg.PhotoSizeProgressive{Type: typ, W: w, Sizes: []int{1}}
+	}
+	cases := []struct {
+		name  string
+		sizes []tg.PhotoSizeClass
+		want  string
+		ok    bool
+	}{
+		{"smallest without m", []tg.PhotoSizeClass{ps("x", 1280, 960), ps("s", 90, 90)}, "s", true},
+		{"m preferred", []tg.PhotoSizeClass{ps("s", 90, 90), ps("x", 1280, 960), ps("m", 320, 240)}, "m", true},
+		{"progressive only", []tg.PhotoSizeClass{prog("y", 800), prog("x", 320)}, "y", true},
+		{"empty", nil, "", false},
+		{"empty slice", []tg.PhotoSizeClass{}, "", false},
+	}
+	for _, c := range cases {
+		got, ok := chooseThumbSize(c.sizes)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%s: chooseThumbSize = %q,%v want %q,%v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
 func TestLargestPhotoSizeMixedScores(t *testing.T) {
 	w, h := largestPhotoSize([]tg.PhotoSizeClass{
 		&tg.PhotoSize{W: 90, H: 90},

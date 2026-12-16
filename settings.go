@@ -505,7 +505,7 @@ func parsePollInterval(text string) (int, error) {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(text)
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > 10080 {
 		return 0, fmt.Errorf("invalid interval %q", text)
 	}
 	return n, nil

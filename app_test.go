@@ -460,6 +460,12 @@ func TestRSSPollHelpers(t *testing.T) {
 	if _, err := parsePollInterval("abc"); err == nil {
 		t.Fatal("non-numeric accepted")
 	}
+	if got, err := parsePollInterval("10080"); err != nil || got != 10080 {
+		t.Fatalf("10080 = %d/%v", got, err)
+	}
+	if _, err := parsePollInterval("10081"); err == nil {
+		t.Fatal("interval above 10080 accepted")
+	}
 }
 
 func TestRSSIntervalSavePersists(t *testing.T) {
@@ -1593,5 +1599,239 @@ func TestRSSOPMLExportViaSaver(t *testing.T) {
 		if feeds[i].URL != want[i].URL || feeds[i].Title != want[i].Title {
 			t.Fatalf("exported feed %d = %+v, want %+v", i, feeds[i], want[i])
 		}
+	}
+}
+
+func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceRaindrop, ExternalID: "img-a", Kind: model.KindImage,
+					Title: "图片条目甲", Body: "a", URL: "https://example.com/a",
+					Media: []model.Media{{URL: "https://example.com/a.jpg", MIME: "image/jpeg", Width: 100, Height: 100}},
+					Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "vid-b", Kind: model.KindVideo,
+					Title: "视频条目乙", Body: "b", URL: "https://example.com/b",
+					Media: []model.Media{{URL: "https://example.com/b.mp4", MIME: "video/mp4", Width: 640, Height: 360}},
+					Unread: true, SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
+				},
+			})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemVideo") })
+	if app.Exists("id:itemImage") {
+		t.Fatal("stale image preview remained after selecting video item")
+	}
+}
+
+type telegramThumbStub func(ctx context.Context, apiID int, apiHash string, storage *sources.EncryptedSessionStorage, msgID int) ([]byte, error)
+
+func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (*nsgotest.App, string) {
+	t.Helper()
+	origThumb := telegramThumbFetch
+	telegramThumbFetch = stub
+	t.Cleanup(func() { telegramThumbFetch = origThumb })
+	origLive := telegramLiveFetch
+	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+		return nil, watermark, nil
+	}
+	t.Cleanup(func() { telegramLiveFetch = origLive })
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	items := []model.Item{
+		{
+			Source: model.SourceRaindrop, ExternalID: "head-1", Kind: model.KindArticle,
+			Title: "头条目", Body: "x", URL: "https://example.com/head",
+			Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+		},
+		{
+			Source: model.SourceTelegram, ExternalID: extID, Kind: model.KindImage,
+			Title: "TG 图片条目", Body: "tg body", Unread: true,
+			SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
+			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
+		},
+	}
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert(items)
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
+		if storage, err := sources.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
+			_ = storage.StoreSession(context.Background(), []byte("fake-session"))
+		}
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{
+			secretTelegramAPIHash:    "hash-secret",
+			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
+		}),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	app.Press("id:chipTabs >> text:全部")
+	return app, dataDir
+}
+
+func storedMediaLocalPath(dataDir, extID string) string {
+	st, err := store.Open(filepath.Join(dataDir, "items.json"))
+	if err != nil {
+		return ""
+	}
+	for _, it := range st.Items() {
+		if it.Source == model.SourceTelegram && it.ExternalID == extID && len(it.Media) > 0 {
+			return it.Media[0].LocalPath
+		}
+	}
+	return ""
+}
+
+func mediaDirFiles(dataDir string) []string {
+	entries, err := os.ReadDir(filepath.Join(dataDir, "media"))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestTelegramThumbDownloadSuccess(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3}
+	var calls atomic.Int32
+	app, dataDir := startTelegramThumbApp(t, "101", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+		calls.Add(1)
+		return png, nil
+	})
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "101") != "" })
+	gotPath := storedMediaLocalPath(dataDir, "101")
+	wantPath := filepath.Join(dataDir, "media", "telegram-101.jpg")
+	if gotPath != wantPath {
+		t.Fatalf("LocalPath = %q, want %q", gotPath, wantPath)
+	}
+	info, err := os.Stat(wantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("thumb file mode = %o, want 600", perm)
+	}
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(png) {
+		t.Fatalf("thumb contents = %q, want PNG stub bytes", data)
+	}
+	if calls.Load() < 1 {
+		t.Fatalf("stub calls = %d, want >=1", calls.Load())
+	}
+}
+
+func TestTelegramThumbErrorSilentAndRetry(t *testing.T) {
+	var calls atomic.Int32
+	app, dataDir := startTelegramThumbApp(t, "102", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+		calls.Add(1)
+		return nil, errors.New("stub boom")
+	})
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return calls.Load() >= 1 })
+	deadline := time.Now().Add(3 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		app.Settle()
+		app.Key("j")
+		app.Settle()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("stub calls after retry = %d, want 2", got)
+	}
+	app.Settle()
+	if p := storedMediaLocalPath(dataDir, "102"); p != "" {
+		t.Fatalf("LocalPath set despite stub error: %q", p)
+	}
+	if files := mediaDirFiles(dataDir); len(files) != 0 {
+		t.Fatalf("media files written despite stub error: %v", files)
+	}
+}
+
+func TestTelegramThumbEvilExternalIDNoEscape(t *testing.T) {
+	var calls atomic.Int32
+	app, dataDir := startTelegramThumbApp(t, "../evil", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+		calls.Add(1)
+		return []byte("png"), nil
+	})
+	app.Key("j")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		app.Settle()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("stub calls for evil externalID = %d, want 0", got)
+	}
+	if p := storedMediaLocalPath(dataDir, "../evil"); p != "" {
+		t.Fatalf("LocalPath set for evil externalID: %q", p)
+	}
+	if files := mediaDirFiles(dataDir); len(files) != 0 {
+		t.Fatalf("media files written for evil externalID: %v", files)
+	}
+	var escaped []string
+	_ = filepath.Walk(dataDir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && strings.Contains(info.Name(), "evil") {
+			escaped = append(escaped, path)
+		}
+		return nil
+	})
+	if len(escaped) != 0 {
+		t.Fatalf("files escaped media dir: %v", escaped)
+	}
+}
+
+func TestTelegramThumbOversizeNoFile(t *testing.T) {
+	var calls atomic.Int32
+	app, dataDir := startTelegramThumbApp(t, "103", func(_ context.Context, _ int, _ string, _ *sources.EncryptedSessionStorage, _ int) ([]byte, error) {
+		calls.Add(1)
+		return make([]byte, (4<<20)+1), nil
+	})
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return calls.Load() >= 1 })
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		app.Settle()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p := storedMediaLocalPath(dataDir, "103"); p != "" {
+		t.Fatalf("LocalPath set for oversize thumb: %q", p)
+	}
+	if files := mediaDirFiles(dataDir); len(files) != 0 {
+		t.Fatalf("oversize thumb file written: %v", files)
 	}
 }

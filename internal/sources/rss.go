@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -29,8 +32,9 @@ type Feed struct {
 // RSS polls feeds directly: no feed-reader backend. It speaks RSS 2.0, Atom
 // and JSON Feed, sends conditional GETs, and treats 304 as "nothing new".
 type RSS struct {
-	HTTP            *http.Client
-	ExtractFullText bool
+	HTTP              *http.Client
+	ExtractFullText   bool
+	AllowPrivateHosts bool
 }
 
 func (a *RSS) Source() model.Source { return model.SourceRSS }
@@ -398,7 +402,7 @@ func (a *RSS) extractFullTexts(ctx context.Context, client *http.Client, items [
 		}
 		done++
 		actx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		text, err := extractArticleText(actx, client, items[i].URL)
+		text, err := extractArticleText(actx, clientForArticle(client, a.AllowPrivateHosts), items[i].URL)
 		cancel()
 		if err == nil && len(text) > len(items[i].Body) {
 			items[i].Body = text
@@ -406,10 +410,76 @@ func (a *RSS) extractFullTexts(ctx context.Context, client *http.Client, items [
 	}
 }
 
+func isBlockedIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+func restrictedDialContext(dialer *net.Dialer) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		if ip, perr := netip.ParseAddr(host); perr == nil {
+			if isBlockedIP(ip) {
+				return nil, fmt.Errorf("blocked non-public address %s", host)
+			}
+			return dialer.DialContext(ctx, network, address)
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, network, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range ips {
+			if isBlockedIP(ip) {
+				continue
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		return nil, fmt.Errorf("blocked non-public address for %s", host)
+	}
+}
+
+func clientForArticle(base *http.Client, allowPrivate bool) *http.Client {
+	if base == nil {
+		base = http.DefaultClient
+	}
+	clone := *base
+	if !allowPrivate {
+		var tr *http.Transport
+		if ht, ok := base.Transport.(*http.Transport); ok && ht != nil {
+			tr = ht.Clone()
+		} else if base.Transport == nil {
+			tr = http.DefaultTransport.(*http.Transport).Clone()
+		}
+		if tr != nil {
+			tr.DialContext = restrictedDialContext(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+			clone.Transport = tr
+		}
+	}
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("stopped after 5 redirects")
+		}
+		if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("blocked redirect scheme %q", req.URL.Scheme)
+		}
+		return nil
+	}
+	return &clone
+}
+
 func extractArticleText(ctx context.Context, client *http.Client, rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return "", err
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("blocked article scheme %q", u.Scheme)
+	}
+	if client == nil {
+		client = http.DefaultClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -423,6 +493,12 @@ func extractArticleText(ctx context.Context, client *http.Client, rawURL string)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("article %s: %s", rawURL, resp.Status)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		mt := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+		if mt != "text/html" && mt != "application/xhtml+xml" {
+			return "", fmt.Errorf("article %s: unexpected content type %q", rawURL, ct)
+		}
 	}
 	art, err := readability.FromReader(io.LimitReader(resp.Body, 4<<20), u)
 	if err != nil {

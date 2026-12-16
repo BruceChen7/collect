@@ -49,6 +49,35 @@ func TestUpsertPreservesLocalStateAndSorts(t *testing.T) {
 	}
 }
 
+func TestUpsertPreservesMediaLocalPath(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := model.Item{
+		Source: model.SourceTelegram, ExternalID: "7", Kind: model.KindImage,
+		Title: "pic", Unread: true, SavedAt: time.Unix(1700000000, 0),
+		Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90, LocalPath: "/data/media/telegram-7.jpg"}},
+	}
+	s.Upsert([]model.Item{base})
+
+	without := base
+	without.Media = []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}}
+	s.Upsert([]model.Item{without})
+	got := s.Items()[0]
+	if len(got.Media) != 1 || got.Media[0].LocalPath != "/data/media/telegram-7.jpg" {
+		t.Fatalf("re-upsert without localpath lost it: %+v", got.Media)
+	}
+
+	withNew := base
+	withNew.Media = []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90, LocalPath: "/data/media/telegram-7-new.jpg"}}
+	s.Upsert([]model.Item{withNew})
+	got = s.Items()[0]
+	if len(got.Media) != 1 || got.Media[0].LocalPath != "/data/media/telegram-7-new.jpg" {
+		t.Fatalf("re-upsert with new localpath did not replace: %+v", got.Media)
+	}
+}
+
 func TestOpenRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "items.json")
 	s, err := Open(path)

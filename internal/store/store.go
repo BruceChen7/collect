@@ -72,6 +72,11 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		if pos, ok := s.index[it.Key()]; ok {
 			old := s.items[pos]
 			it.Starred, it.Unread, it.ArchivedAt = old.Starred, old.Unread, old.ArchivedAt
+			for i := range it.Media {
+				if it.Media[i].LocalPath == "" && i < len(old.Media) && old.Media[i].LocalPath != "" {
+					it.Media[i].LocalPath = old.Media[i].LocalPath
+				}
+			}
 			s.items[pos] = it
 			continue
 		}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -91,38 +93,34 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 }
 
 func (a *app) mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
-	return core.Show{
-		When: func() bool {
-			it := sel()
-			if it == nil || len(it.Media) == 0 {
-				return false
+	return core.Dynamic(func(*core.Scope) core.Node {
+		it := sel()
+		if it == nil || len(it.Media) == 0 {
+			return nil
+		}
+		m := it.Media[0]
+		if m.LocalPath == "" && !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
+			return nil
+		}
+		src := m.URL
+		if m.LocalPath != "" {
+			src = (&url.URL{Scheme: "file", Path: filepath.ToSlash(m.LocalPath)}).String()
+		}
+		if m.LocalPath == "" && strings.HasPrefix(m.MIME, "video/") && (strings.HasPrefix(m.URL, "http://") || strings.HasPrefix(m.URL, "https://")) {
+			return core.Video{
+				Source: src, TestID: "itemVideo",
+				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240)},
 			}
-			m := it.Media[0]
-			return m.LocalPath != "" || strings.HasPrefix(m.URL, "http")
-		},
-		Then: func(*core.Scope) core.Node {
-			it := sel()
-			m := it.Media[0]
-			src := m.URL
-			if m.LocalPath != "" {
-				src = "file://" + m.LocalPath
-			}
-			if it.Kind == model.KindVideo {
-				return core.Video{
-					Source: src, TestID: "itemVideo",
-					Style: core.Style{Width: core.Pct(100), Height: core.Pt(240)},
-				}
-			}
-			var ratio float32
-			if m.Width > 0 && m.Height > 0 {
-				ratio = float32(m.Width) / float32(m.Height)
-			}
-			return ui.Image{
-				Source: core.Src(src), TestID: "itemImage", Label: it.Title, AspectRatio: ratio,
-				Style: core.Style{Width: core.Pct(100)},
-			}
-		},
-	}
+		}
+		var ratio float32
+		if m.Width > 0 && m.Height > 0 {
+			ratio = float32(m.Width) / float32(m.Height)
+		}
+		return ui.Image{
+			Source: core.Src(src), TestID: "itemImage", Label: it.Title, AspectRatio: ratio,
+			Style: core.Style{Width: core.Pct(100)},
+		}
+	})
 }
 
 func (a *app) detailBody(cx *core.Scope) core.Node {

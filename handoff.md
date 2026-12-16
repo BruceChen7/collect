@@ -8,7 +8,7 @@
 
 ## 当前状态快照
 
-- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 74/74 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
+- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 87/87 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
 - 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工具链：mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
@@ -56,7 +56,7 @@
 
 已实现（`internal/sources/rss.go`）：选型 `go-shiori/go-readability`（纯 Go，Android arm64 构建验证通过）；`RSS.ExtractFullText` 开启时，`Fetch` 对正文 <600 字节且 URL 为 http(s) 的条目（每源至多 10 条）逐条抓原文、readability 抽文，抽取文本长于摘要才替换 `Body`，失败静默保留摘要；已有全文（`content:encoded`）的条目不抓。同步路径默认开启。
 
-验证：新增 httptest 全文集成用例（短摘要条目抽到全文段落、长正文条目零请求且内容不变）、定时到期纯函数与间隔保存落盘用例，全量 74/74。
+验证：新增 httptest 全文集成用例（短摘要条目抽到全文段落、长正文条目零请求且内容不变）、定时到期纯函数与间隔保存落盘用例，全量 87/87。
 
 ### P1-3 X（Twitter）收藏适配器
 

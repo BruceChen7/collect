@@ -237,7 +237,8 @@ func Root(cx *core.Scope) core.Node {
 		a.syncRSS(true)
 	}
 	if autoRSSOnLaunch {
-		go a.rssPollLoop()
+		done := cx.Context().Done()
+		go a.rssPollLoop(done)
 	}
 
 	return core.View{
@@ -305,7 +306,10 @@ func (a *app) mobileRoot(cx *core.Scope) core.Node {
 	}
 }
 
-func (a *app) refresh() { a.items.Set(a.st.Items()) }
+func (a *app) refresh() {
+	a.items.Set(a.st.Items())
+	a.maybeDownloadSelectedThumb()
+}
 
 func (a *app) selectKey(key string) {
 	if key == "" {
@@ -315,9 +319,6 @@ func (a *app) selectKey(key string) {
 	a.detailOpen.Set(true)
 	a.st.MarkRead(key)
 	a.refresh()
-	if it := a.selected.Get(); it != nil {
-		a.maybeDownloadTelegramThumb(*it)
-	}
 }
 
 func (a *app) moveSelection(delta int) {
@@ -459,15 +460,20 @@ func rssPollDue(last time.Time, intervalMinutes int, now time.Time) bool {
 	return now.Sub(last) >= time.Duration(intervalMinutes)*time.Minute
 }
 
-func (a *app) rssPollLoop() {
+func (a *app) rssPollLoop(done <-chan struct{}) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
-		a.cx.Post(func() {
-			if rssPollDue(a.rssLastSync, a.cfg.RSSPollIntervalMinutes, time.Now()) {
-				a.syncRSS(true)
-			}
-		})
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			a.cx.Post(func() {
+				if rssPollDue(a.rssLastSync, a.cfg.RSSPollIntervalMinutes, time.Now()) {
+					a.syncRSS(true)
+				}
+			})
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,7 +224,7 @@ func TestRSSFetchExtractsFullText(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	adapter := &RSS{ExtractFullText: true}
+	adapter := &RSS{ExtractFullText: true, AllowPrivateHosts: true}
 	items, err := adapter.Fetch(context.Background(), &Feed{URL: srv.URL + "/feed.xml", Title: "F"})
 	if err != nil {
 		t.Fatal(err)
@@ -239,5 +240,151 @@ func TestRSSFetchExtractsFullText(t *testing.T) {
 	}
 	if article2Hits.Load() != 0 {
 		t.Fatal("article-2 fetched despite long body")
+	}
+}
+
+func TestBlockedIPTable(t *testing.T) {
+	cases := []struct {
+		ip      string
+		blocked bool
+	}{
+		{"8.8.8.8", false},
+		{"1.1.1.1", false},
+		{"127.0.0.1", true},
+		{"10.0.0.1", true},
+		{"172.16.0.1", true},
+		{"192.168.1.1", true},
+		{"169.254.1.1", true},
+		{"0.0.0.0", true},
+		{"224.0.0.1", true},
+		{"::1", true},
+		{"fe80::1", true},
+		{"ff02::1", true},
+		{"2606:4700:4700::1111", false},
+	}
+	for _, c := range cases {
+		ip := netip.MustParseAddr(c.ip)
+		if got := isBlockedIP(ip); got != c.blocked {
+			t.Errorf("isBlockedIP(%s) = %v, want %v", c.ip, got, c.blocked)
+		}
+	}
+}
+
+func longArticleHTML() string {
+	para := "This is a long article paragraph with enough substantial body text for readability extraction to keep. "
+	var sb strings.Builder
+	for i := 0; i < 8; i++ {
+		sb.WriteString("<p>" + para + "</p>")
+	}
+	return "<html><head><title>Story</title></head><body><article><h1>Story</h1>" + sb.String() + "</article></body></html>"
+}
+
+func fullTextServer(t *testing.T, n int, summary string, article http.HandlerFunc) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>F</title>`)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&sb, `<item><title>Item %d</title><link>http://%s/article-%d</link><guid>g%d</guid><description>%s</description></item>`, i, r.Host, i, i, summary)
+		}
+		sb.WriteString(`</channel></rss>`)
+		fmt.Fprint(w, sb.String())
+	})
+	mux.HandleFunc("/article-", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		article(w, r)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		article(w, r)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func fetchFullText(t *testing.T, srv *httptest.Server, extract bool) []model.Item {
+	t.Helper()
+	adapter := &RSS{ExtractFullText: extract, AllowPrivateHosts: true}
+	items, err := adapter.Fetch(context.Background(), &Feed{URL: srv.URL + "/feed.xml", Title: "F"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
+func TestRSSFullTextCap10(t *testing.T) {
+	srv, hits := fullTextServer(t, 12, "short summary", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, longArticleHTML())
+	})
+	items := fetchFullText(t, srv, true)
+	if len(items) != 12 {
+		t.Fatalf("items = %d, want 12", len(items))
+	}
+	if got := hits.Load(); got != 10 {
+		t.Fatalf("article hits = %d, want cap 10", got)
+	}
+	if !strings.Contains(items[0].Body, "long article paragraph") {
+		t.Fatalf("first item not extracted: %q", items[0].Body)
+	}
+	if items[11].Body != "short summary" {
+		t.Fatalf("item beyond cap changed: %q", items[11].Body)
+	}
+}
+
+func TestRSSFullTextFailureFallback(t *testing.T) {
+	srv, hits := fullTextServer(t, 1, "short summary", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	items := fetchFullText(t, srv, true)
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
+	}
+	if items[0].Body != "short summary" {
+		t.Fatalf("body changed on failure: %q", items[0].Body)
+	}
+}
+
+func TestRSSFullTextShorterExtractionNoReplace(t *testing.T) {
+	summary := "this is the original summary text that is reasonably long"
+	srv, _ := fullTextServer(t, 1, summary, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<html><head><title>T</title></head><body><article><p>tiny</p></article></body></html>")
+	})
+	items := fetchFullText(t, srv, true)
+	if items[0].Body != summary {
+		t.Fatalf("shorter extraction replaced body: %q", items[0].Body)
+	}
+}
+
+func TestRSSFullTextDisabledNoHits(t *testing.T) {
+	srv, hits := fullTextServer(t, 2, "short summary", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, longArticleHTML())
+	})
+	items := fetchFullText(t, srv, false)
+	if hits.Load() != 0 {
+		t.Fatalf("hits = %d, want 0 when ExtractFullText=false", hits.Load())
+	}
+	if items[0].Body != "short summary" {
+		t.Fatalf("body changed while disabled: %q", items[0].Body)
+	}
+}
+
+func TestRSSFullTextNonHTMLNoReplace(t *testing.T) {
+	srv, hits := fullTextServer(t, 1, "short summary", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, strings.Repeat("plain text paragraph that is quite long. ", 20))
+	})
+	items := fetchFullText(t, srv, true)
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
+	}
+	if items[0].Body != "short summary" {
+		t.Fatalf("non-HTML response replaced body: %q", items[0].Body)
 	}
 }
