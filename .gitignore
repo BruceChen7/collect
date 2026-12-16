@@ -1,2 +1,25 @@
+# NSGo build/dev state (screenshots, profiles, caches)
 .nsgo/
+
+# Build outputs (rebuild with: mise exec -- nsgo build -target macos_arm64,android_arm64)
 dist/
+
+# Local secrets and per-machine config — never commit real tokens
+.env
+.env.*
+!.env.example
+mise.local.toml
+*.keystore
+*.jks
+key.properties
+
+# Editor / OS noise
+.DS_Store
+.idea/
+*.iml
+.vscode/
+.zed/
+
+# Local run artifacts
+coverage.out
+*.log
