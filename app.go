@@ -65,6 +65,10 @@ type app struct {
 	tgAPIHashDraft  *core.Signal[string]
 	tgLogin         *telegramLogin
 	tgAutoSynced    bool
+	busyRaindrop   *core.Signal[bool]
+	busyRSS        *core.Signal[bool]
+	busyTelegram   *core.Signal[bool]
+	searchRef      *core.Ref
 	compact         *core.Memo[bool]
 	filtered        *core.Memo[[]model.Item]
 	selected        *core.Memo[*model.Item]
@@ -143,6 +147,10 @@ func Root(cx *core.Scope) core.Node {
 	a.secretSaved = core.NewSignal(cx, false)
 	a.telegramPath = core.NewSignal(cx, pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath))
 	a.tgSessionSaved = core.NewSignal(cx, false)
+	a.busyRaindrop = core.NewSignal(cx, false)
+	a.busyRSS = core.NewSignal(cx, false)
+	a.busyTelegram = core.NewSignal(cx, false)
+	a.searchRef = &core.Ref{}
 	a.tgAuthorized = core.NewSignal(cx, false)
 	a.tgCredsSaved = core.NewSignal(cx, false)
 	a.tgStep = core.NewSignal(cx, tgStepIdle)
@@ -208,6 +216,9 @@ func Root(cx *core.Scope) core.Node {
 		if !a.editing.Get() {
 			a.toggleStar()
 		}
+	})
+	cx.OnKey("mod+k", func() {
+		a.searchRef.Focus()
 	})
 
 	a.refreshTokenState()
@@ -349,6 +360,27 @@ func (a *app) openOriginal() {
 	})
 }
 
+func copyLinkFeedback(url string, err error) string {
+	if err != nil {
+		return "复制链接失败：" + err.Error()
+	}
+	return "已复制链接：" + url
+}
+
+func (a *app) copySelectedLink() {
+	it := a.selected.Get()
+	if it == nil || it.URL == "" {
+		a.setFeedback("这条没有可复制的链接（消息/本地类条目请回来源查看）。")
+		return
+	}
+	url := it.URL
+	a.cx.WriteClipboardItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{{Type: "text/plain", Data: []byte(url)}},
+	}}, func(err error) {
+		a.setFeedback(copyLinkFeedback(url, err))
+	})
+}
+
 func (a *app) setStatus(s string) { a.status.Set(s) }
 
 func (a *app) syncAll() {
@@ -358,12 +390,17 @@ func (a *app) syncAll() {
 }
 
 func (a *app) syncRaindrop() {
+	if a.busyRaindrop.Get() {
+		return
+	}
+	a.busyRaindrop.Set(true)
 	a.setStatus("正在同步 Raindrop…")
 	cx := a.cx
 	go func() {
 		token, tokenErr := a.resolveRaindropToken()
 		if token == "" {
 			cx.Post(func() {
+				a.busyRaindrop.Set(false)
 				if errors.Is(tokenErr, core.ErrSecretsUnavailable) {
 					a.setStatus("Raindrop 未同步：当前平台没有安全存储，请用环境变量 RAINDROP_TOKEN 启动后点同步。")
 					return
@@ -374,6 +411,7 @@ func (a *app) syncRaindrop() {
 		}
 		items, err := (&sources.Raindrop{Token: token}).Sync(context.Background())
 		cx.Post(func() {
+			a.busyRaindrop.Set(false)
 			if err != nil {
 				a.setStatus("Raindrop 同步失败：" + err.Error())
 				return
@@ -410,6 +448,7 @@ func (a *app) syncRSS(auto bool) {
 		return
 	}
 	a.rssBusy = true
+	a.busyRSS.Set(true)
 	if !auto {
 		a.setStatus("正在轮询 RSS…")
 	}
@@ -438,6 +477,7 @@ func (a *app) syncRSS(auto bool) {
 		cx.Post(func() {
 			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
 				a.rssBusy = false
+				a.busyRSS.Set(false)
 				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
 				return
 			}
@@ -449,6 +489,7 @@ func (a *app) syncRSS(auto bool) {
 			}
 			if len(validators) == 0 {
 				a.rssBusy = false
+				a.busyRSS.Set(false)
 				if !auto || added > 0 || failures > 0 {
 					a.setFeedback(msg)
 				}
@@ -465,6 +506,7 @@ func (a *app) syncRSS(auto bool) {
 				})
 				cx.Post(func() {
 					a.rssBusy = false
+					a.busyRSS.Set(false)
 					persistFailed := false
 					if err != nil {
 						msg += "但校验器未持久化：" + err.Error()
@@ -497,7 +539,12 @@ func (a *app) syncTelegram() {
 }
 
 func (a *app) importTelegramFile(path string, onSuccess func(string)) {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		a.setFeedback("Telegram 同步/导入已在进行中。")
+		return
+	}
 	a.setStatus("正在导入 Telegram 导出文件…")
+	a.busyTelegram.Set(true)
 	cx := a.cx
 	go func() {
 		items, err := (sources.TelegramImport{Path: path}).Import(context.Background())
@@ -506,7 +553,12 @@ func (a *app) importTelegramFile(path string, onSuccess func(string)) {
 }
 
 func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+		a.setFeedback("Telegram 同步/导入已在进行中。")
+		return
+	}
 	a.setStatus("正在导入 Telegram 导出文件…")
+	a.busyTelegram.Set(true)
 	cx := a.cx
 	go func() {
 		items, err := sources.ParseTelegramExport(data)
@@ -515,6 +567,8 @@ func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
 }
 
 func (a *app) finishTelegramImport(items []model.Item, err error, onSuccess func(string)) {
+	a.busyTelegram.Set(false)
+	a.refreshTelegramState()
 	if err != nil {
 		a.setFeedback("Telegram 导入失败：" + err.Error())
 		return

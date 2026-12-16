@@ -50,7 +50,7 @@ func (a *app) detailView(cx *core.Scope, compact bool) core.Node {
 			Variant: ui.ButtonGhost, Icon: lucide.Copy,
 			Label:     "复制链接",
 			Disabled:  func() bool { it := sel(); return it == nil || it.URL == "" },
-			OnPress:   func() { a.setStatus("链接已就绪：请在原文页或浏览器中打开（复制需系统剪贴板服务接入，待补）。") },
+			OnPress:   a.copySelectedLink,
 		},
 	)
 

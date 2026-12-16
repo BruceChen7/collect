@@ -8,7 +8,7 @@
 
 ## 当前状态快照
 
-- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 62/62 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
+- 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 67/67 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
 - 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/归档/J-K-S 键盘；
 - 工具链：mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
@@ -76,8 +76,7 @@
 
 ### P2-2 打磨项（原型已有口径、代码待补）
 
-- 同步按钮 Busy 态（`ui.Button.Busy` 已有接口）与「正在同步」长状态；
-- 详情页「复制链接」真正写系统剪贴板（现为状态文案占位，`detail.go`）；
+- （已完成）同步按钮 Busy 态（`ui.Button.Busy` + BusyLabel，三源全路径清除、忙碌防重按）与详情页「复制链接」真写系统剪贴板（`cx.SetClipboard`）、⌘K 聚焦搜索（`Ref.Focus()`）；
 - 列表首入场 stagger 波浪（DESIGN.md 动效清单标「待实现核对」）；
 - 媒体下载管理：Raindrop cover 缓存、Telegram 媒体按需下载后回填 `Media.LocalPath`、详情页内联看图/播视频（现在只显示元信息行）；
 - 详情正文可选文本已开（SelectableOn），高亮/笔记未做（Omnivore 式标注在原型借鉴里，产品未承诺）；

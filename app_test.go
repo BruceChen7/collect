@@ -357,6 +357,150 @@ func TestTelegramLoginRequiresCreds(t *testing.T) {
 	})
 }
 
+func TestCopyLinkFeedbackWording(t *testing.T) {
+	if got := copyLinkFeedback("https://example.com/a", nil); got != "已复制链接：https://example.com/a" {
+		t.Fatalf("success wording = %q", got)
+	}
+	if got := copyLinkFeedback("https://example.com/a", fmt.Errorf("denied")); got != "复制链接失败：denied" {
+		t.Fatalf("failure wording = %q", got)
+	}
+}
+
+func TestCopyLinkWritesClipboard(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:sourceTabs >> text:Raindrop")
+	waitText(t, app, "Designing Interfaces That Feel Native")
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+
+	app.Press("role:button 复制链接")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Clipboard == "https://nsh.dev/docs/design-guides"
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已复制链接：https://nsh.dev/docs/design-guides")
+	})
+}
+
+func TestCmdKFocusesSearch(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:chipTabs >> text:全部")
+	app.Key("mod+k")
+	for _, r := range "SQLite" {
+		app.Key(string(r))
+	}
+	waitText(t, app, "SQLite 成为个人知识库引擎")
+	app.WaitUntil(3*time.Second, func() bool {
+		return !app.Exists("text:在京都拍的清晨照片")
+	})
+	if app.Exists("text:已星标") {
+		t.Fatal("s key toggled star instead of typing into search")
+	}
+}
+
+func TestScreenshotSyncBusy(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	var entered atomic.Bool
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		entered.Store(true)
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		w.Header().Set("ETag", `"busy1"`)
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Busy Feed</title></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "Busy Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:syncRSSBtn")
+	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists(`text:"正在轮询 RSS"`) })
+	app.Settle()
+	app.Screenshot("desktop-rss-syncing")
+	unblock()
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。")
+	})
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "同步 RSS（本地轮询）") })
+	app.Press("id:syncRSSBtn")
+	app.WaitUntil(3*time.Second, func() bool { return requests.Load() >= 2 })
+}
+
+func TestMobileSyncTabBusyLabel(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	var entered atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered.Store(true)
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		w.Header().Set("ETag", `"busy1"`)
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Busy Feed</title></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL, Title: "Busy Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("id:mobileSyncTab")
+	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:同步中") })
+	unblock()
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == srv.URL {
+				return f.ETag == `"busy1"`
+			}
+		}
+		return false
+	})
+}
+
 func TestScreenshotSettings(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),

@@ -137,7 +137,7 @@ func (a *app) refreshTelegramState() {
 }
 
 func (a *app) beginTelegramOp(kind string) (context.Context, bool) {
-	if a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
 		a.setFeedback("Telegram 操作正在进行中，请等待当前操作完成或取消后再试。")
 		return nil, false
 	}
@@ -154,6 +154,9 @@ func (a *app) beginTelegramOp(kind string) (context.Context, bool) {
 }
 
 func (a *app) finishTelegramOp() {
+	if a.tgOpKind == tgOpSync {
+		a.busyTelegram.Set(false)
+	}
 	a.tgOpCancel = nil
 	a.tgOpKind = ""
 	a.tgLogin = nil
@@ -164,10 +167,14 @@ func (a *app) finishTelegramOp() {
 }
 
 func (a *app) syncTelegramLive() bool {
+	if a.busyTelegram.Get() {
+		return false
+	}
 	ctx, ok := a.beginTelegramOp(tgOpSync)
 	if !ok {
 		return false
 	}
+	a.busyTelegram.Set(true)
 	a.setFeedback("正在同步 Telegram（增量补齐 Saved Messages）…")
 	cx := a.cx
 	cfgSnap := a.cfg

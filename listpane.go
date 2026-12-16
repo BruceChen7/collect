@@ -44,6 +44,7 @@ func (a *app) chipTabs(cx *core.Scope) core.Node {
 
 func (a *app) searchField(cx *core.Scope) core.Node {
 	return ui.Input{
+		Ref:         a.searchRef,
 		TestID:      "search",
 		Placeholder: "搜索标题与正文",
 		Value:       func() string { return a.query.Get() },
@@ -265,6 +266,15 @@ func (a *app) itemRow(cx *core.Scope, row core.ListRow) core.Node {
 }
 
 func (a *app) bottomTabBar(cx *core.Scope) core.Node {
+	syncTab := a.bottomTab(cx, lucide.RefreshCw, func() string {
+		if a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get() {
+			return "同步中"
+		}
+		return "同步"
+	},
+		func() bool { return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get() },
+		func() { a.syncAll() }).(core.View)
+	syncTab.TestID = "mobileSyncTab"
 	return col(core.Style{Gap: 0},
 		core.View{
 			StyleFunc: func() core.Style {
@@ -272,23 +282,21 @@ func (a *app) bottomTabBar(cx *core.Scope) core.Node {
 			},
 		},
 		rowView(core.Style{Background: cx.Palette().Background},
-			a.bottomTab(cx, lucide.Inbox, "收件箱",
+			a.bottomTab(cx, lucide.Inbox, func() string { return "收件箱" },
 				func() bool { return a.chip.Get() == "unread" },
 				func() { a.chip.Set("unread"); a.detailOpen.Set(false) }),
-			a.bottomTab(cx, lucide.Star, "星标",
+			a.bottomTab(cx, lucide.Star, func() string { return "星标" },
 				func() bool { return a.chip.Get() == "star" },
 				func() { a.chip.Set("star"); a.detailOpen.Set(false) }),
-			a.bottomTab(cx, lucide.Archive, "已归档",
+			a.bottomTab(cx, lucide.Archive, func() string { return "已归档" },
 				func() bool { return a.chip.Get() == "archived" },
 				func() { a.chip.Set("archived"); a.detailOpen.Set(false) }),
-			a.bottomTab(cx, lucide.RefreshCw, "同步",
-				func() bool { return false },
-				func() { a.syncAll() }),
+			syncTab,
 		),
 	)
 }
 
-func (a *app) bottomTab(cx *core.Scope, icon func() *core.SVG, label string, active func() bool, onPress func()) core.Node {
+func (a *app) bottomTab(cx *core.Scope, icon func() *core.SVG, label func() string, active func() bool, onPress func()) core.Node {
 	return core.View{
 		OnPress: func(core.PressEvent) { onPress() },
 		Style:   core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(8, 0)},
@@ -302,7 +310,7 @@ func (a *app) bottomTab(cx *core.Scope, icon func() *core.SVG, label string, act
 					return core.Style{Width: core.Pt(20), Height: core.Pt(20), Color: c}
 				}},
 				core.Text{
-					Content: label,
+					ContentFunc: label,
 					StyleFunc: func() core.Style {
 						c := ui.ColorsOf(cx).Muted()
 						w := core.FontWeightNormal
