@@ -14,14 +14,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  android:
     runs-on: macos-latest
     env:
       NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
       NSGO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       NSGO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      NSGO_NOTARY_KEY_ID: ${{ secrets.NSGO_NOTARY_KEY_ID }}
-      NSGO_NOTARY_ISSUER: ${{ secrets.NSGO_NOTARY_ISSUER }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,10 +46,6 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-          NSGO_NOTARY_KEY: ${{ secrets.NSGO_NOTARY_KEY }}
         run: |
           missing=""
           for name in NSGO_UPDATES_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEY_ALIAS NSGO_KEYSTORE_PASSWORD NSGO_KEY_PASSWORD; do
@@ -62,67 +56,29 @@ jobs:
             echo "Configure NSGO_UPDATES_KEY and the Android release keystore secrets before releasing." >&2
             exit 1
           fi
-          apple_missing=""
-          for name in APPLE_SIGN_IDENTITY APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD NSGO_NOTARY_KEY NSGO_NOTARY_KEY_ID NSGO_NOTARY_ISSUER; do
-            if [ -z "${!name:-}" ]; then apple_missing="$apple_missing $name"; fi
-          done
-          if [ -n "$apple_missing" ] && [ "$apple_missing" != " APPLE_SIGN_IDENTITY APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD NSGO_NOTARY_KEY NSGO_NOTARY_KEY_ID NSGO_NOTARY_ISSUER" ]; then
-            echo "Incomplete Apple signing secrets:$apple_missing" >&2
-            echo "Set all six Apple secrets, or none to build an ad-hoc macOS package for personal use." >&2
-            exit 1
-          fi
-          if [ -n "$apple_missing" ]; then
-            echo "Apple signing secrets are not configured: building an ad-hoc, unnotarized macOS package for personal use."
-          fi
 
-      - name: Prepare signing material
+      - name: Prepare Android signing keystore
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-          NSGO_NOTARY_KEY: ${{ secrets.NSGO_NOTARY_KEY }}
         run: |
           set -euo pipefail
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
           chmod 600 "$RUNNER_TEMP/release.p12"
-          if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
-            echo "$NSGO_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
-            chmod 600 "$RUNNER_TEMP/AuthKey.p8"
-            keychain="$RUNNER_TEMP/build.keychain-db"
-            password="$(openssl rand -hex 24)"
-            security create-keychain -p "$password" "$keychain"
-            security set-keychain-settings -lut 21600 "$keychain"
-            security unlock-keychain -p "$password" "$keychain"
-            echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/apple-cert.p12"
-            security import "$RUNNER_TEMP/apple-cert.p12" -k "$keychain" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-            security list-keychains -d user -s "$keychain"
-            security default-keychain -s "$keychain"
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
-            rm -f "$RUNNER_TEMP/apple-cert.p12"
-          fi
 
       - name: Check and test
         run: |
           mise exec -- nsgo check
           mise exec -- nsgo test
 
-      - name: Build signed release
+      - name: Build signed Android release
         shell: bash
         env:
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -euo pipefail
           notes="${{ steps.version.outputs.notes }}"
-          args=(-target macos_arm64,android_arm64 -keystore "$RUNNER_TEMP/release.p12" -key-alias "$ANDROID_KEY_ALIAS")
-          if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
-            args+=(-sign "$APPLE_SIGN_IDENTITY")
-            if [ -f "$RUNNER_TEMP/AuthKey.p8" ]; then
-              export NSGO_NOTARY_KEY="$RUNNER_TEMP/AuthKey.p8"
-            fi
-          fi
+          args=(-target android_arm64 -keystore "$RUNNER_TEMP/release.p12" -key-alias "$ANDROID_KEY_ALIAS")
           if [ -f "$notes" ]; then
             args+=(-release-notes "$notes")
           fi
@@ -130,7 +86,7 @@ jobs:
 
       - name: Verify release artifacts
         shell: bash
-        run: mise exec -- scripts/verify-release.sh "${{ steps.version.outputs.version }}"
+        run: mise exec -- scripts/verify-release.sh "${{ steps.version.outputs.version }}" android_arm64
 
       - name: Publish GitHub Release
         shell: bash

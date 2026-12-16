@@ -31,8 +31,8 @@ type appcast struct {
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: verifyrelease <version> <releases-dir>")
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: verifyrelease <version> <releases-dir> [target...]")
 		os.Exit(2)
 	}
 	version, dir := os.Args[1], os.Args[2]
@@ -40,11 +40,28 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	targets := []struct {
+	all := []struct {
 		name, os string
 	}{
 		{"macos_arm64", "macos"},
 		{"android_arm64", "android"},
+	}
+	targets := all
+	if len(os.Args) > 3 {
+		targets = nil
+		for _, name := range os.Args[3:] {
+			found := false
+			for _, t := range all {
+				if t.name == name {
+					targets = append(targets, t)
+					found = true
+					break
+				}
+			}
+			if !found {
+				fail(fmt.Errorf("unknown target %q", name))
+			}
+		}
 	}
 	for _, target := range targets {
 		if err := verifyTarget(dir, version, target.name, target.os, key); err != nil {

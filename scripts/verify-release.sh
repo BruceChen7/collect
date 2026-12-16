@@ -9,4 +9,5 @@ if [ -z "$version" ]; then
 	echo "verify-release: cannot read version from nsgo.yaml" >&2
 	exit 1
 fi
-exec go run ./scripts/verifyrelease "$version" dist/releases
+shift || true
+exec go run ./scripts/verifyrelease "$version" dist/releases "$@"
