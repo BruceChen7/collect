@@ -3,6 +3,7 @@ package list
 import (
 	"fmt"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -25,7 +26,7 @@ type Props struct {
 	SelectedKey func() string
 	SelectKey   func(string)
 	Status      func() string
-	UnreadCount func() int
+	UnreadCount func(source string) int
 	BusyAll     func() bool
 	OnSyncAll   func()
 	OnSettings  func()
@@ -33,15 +34,25 @@ type Props struct {
 }
 
 func sourceTabs(cx *core.Scope, p Props, testID string) core.Node {
+	tab := func(value, label string) ui.Option[string] {
+		return ui.Option[string]{
+			Value: value,
+			LabelFunc: func() string {
+				return fmt.Sprintf("%s %d", label, p.UnreadCount(value))
+			},
+		}
+	}
 	return ui.Tabs[string]{
-		Equal:  true,
-		Label:  "按来源过滤",
-		TestID: testID,
+		Equal:    true,
+		Size:     ui.SizeSmall,
+		TabStyle: core.Style{Height: core.Pt(32)},
+		Label:    "按来源过滤",
+		TestID:   testID,
 		Options: []ui.Option[string]{
-			{Value: "", Label: "全部"},
-			{Value: string(model.SourceTelegram), Label: "Telegram"},
-			{Value: string(model.SourceRaindrop), Label: "Raindrop"},
-			{Value: string(model.SourceRSS), Label: "RSS"},
+			tab("", "全部来源"),
+			tab(string(model.SourceTelegram), "Telegram"),
+			tab(string(model.SourceRaindrop), "Raindrop"),
+			tab(string(model.SourceRSS), "RSS"),
 		},
 		Value:    p.Filter,
 		OnChange: p.SetFilter,
@@ -56,7 +67,7 @@ func chipTabs(cx *core.Scope, p Props) core.Node {
 		Options: []ui.Option[string]{
 			{Value: "unread", Label: "未读"},
 			{Value: "star", Label: "星标"},
-			{Value: "all", Label: "全部"},
+			{Value: "all", Label: "全部条目"},
 			{Value: "archived", Label: "已归档"},
 		},
 		Value:    p.Chip,
@@ -75,12 +86,7 @@ func Pane(cx *core.Scope, p Props) core.Node {
 		},
 		Children: []core.Node{
 			kit.Col(core.Style{Padding: core.Symmetric(12, 14), Gap: 8},
-				kit.Txtf(cx, func() string {
-					if f := p.Filter(); f != "" {
-						return model.Source(f).Label()
-					}
-					return "收件箱"
-				}, 17, core.FontWeightSemibold, colors.Text),
+				kit.Txt(cx, "收件箱", 17, core.FontWeightSemibold, colors.Text),
 				sourceTabs(cx, p, "sourceTabs"),
 				chipTabs(cx, p),
 			),
@@ -103,24 +109,19 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 			kit.Col(core.Style{Padding: core.Symmetric(10, 16), Gap: 8},
 				kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 8},
 					kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-						kit.Txtf(cx, func() string {
-							if f := p.Filter(); f != "" {
-								return model.Source(f).Label()
-							}
-							return "收件箱"
-						}, 22, core.FontWeightBold, colors.Text),
-						kit.Txtf(cx, func() string {
-							return fmt.Sprintf("%d 未读 · Telegram / Raindrop / RSS · 本地同步", p.UnreadCount())
-						}, 12.5, core.FontWeightNormal, colors.Muted),
+						mobileHeaderTitle(cx, p.Chip, colors.Text),
+						mobileHeaderSubtitle(cx, colors.Muted),
 					),
-					ui.IconButton{
-						Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
-						OnPress: p.OnSettings,
-					},
+					kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 2},
+						mobileSyncButton(cx, p),
+						ui.IconButton{
+							Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
+							OnPress: p.OnSettings,
+						},
+					),
 				),
 				sourceTabs(cx, p, "mobileSourceTabs"),
 				kit.SearchInput(cx, p.SearchRef, p.Query, p.SetQuery, p.SetEditing),
-				chipTabs(cx, p),
 				core.Show{
 					When: func() bool { return p.Status() != "" },
 					Then: func(*core.Scope) core.Node {
@@ -138,6 +139,69 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 			bottomTabBar(cx, p),
 		},
 	}
+}
+
+func mobileHeaderTitle(cx *core.Scope, chip func() string, color func() core.Color) core.Text {
+	title := kit.Txtf(cx, func() string {
+		switch chip() {
+		case "all":
+			return "全部条目"
+		case "star":
+			return "星标"
+		case "archived":
+			return "已归档"
+		default:
+			return "收件箱"
+		}
+	}, 22, core.FontWeightBold, color)
+	title.TestID = "mobileListTitle"
+	return title
+}
+
+func mobileSyncButton(cx *core.Scope, p Props) core.Node {
+	return base.Button{
+		OnPress: func(core.PressEvent) { p.OnSyncAll() },
+		LabelFunc: func() string {
+			if p.BusyAll() {
+				return "同步中"
+			}
+			return "同步"
+		},
+		Busy:   p.BusyAll,
+		TestID: "mobileSyncButton",
+		Style: core.Style{
+			Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 8,
+			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		},
+		StyleFunc: func() core.Style {
+			colors := ui.ColorsOf(cx)
+			return core.Style{
+				Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
+				Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
+				FocusVisible: ui.FocusRing(cx, -2),
+			}
+		},
+		Children: []core.Node{core.Icon{
+			SVG: lucide.RefreshCw(),
+			StyleFunc: func() core.Style {
+				colors := ui.ColorsOf(cx)
+				style := core.Style{Width: core.Pt(17), Height: core.Pt(17), Color: colors.Muted()}
+				if p.BusyAll() {
+					style.Color = cx.Palette().Accent
+					if !ui.ReduceMotion(cx) {
+						style.Animation = core.KeyframeAnimation{Keyframes: core.KeyframesSpin}
+					}
+				}
+				return style
+			},
+		}},
+	}
+}
+
+func mobileHeaderSubtitle(cx *core.Scope, color func() core.Color) core.Text {
+	subtitle := kit.Txt(cx, "本地同步", 12.5, core.FontWeightNormal, color)
+	subtitle.TestID = "mobileListSubtitle"
+	return subtitle
 }
 
 func itemsList(cx *core.Scope, p Props) core.Node {
@@ -361,15 +425,6 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 }
 
 func bottomTabBar(cx *core.Scope, p Props) core.Node {
-	syncTab := bottomTab(cx, p, lucide.RefreshCw, func() string {
-		if p.BusyAll() {
-			return "同步中"
-		}
-		return "同步"
-	},
-		p.BusyAll,
-		p.OnSyncAll).(core.View)
-	syncTab.TestID = "mobileSyncTab"
 	return kit.Col(core.Style{Gap: 0},
 		core.View{
 			StyleFunc: func() core.Style {
@@ -380,13 +435,15 @@ func bottomTabBar(cx *core.Scope, p Props) core.Node {
 			bottomTab(cx, p, lucide.Inbox, func() string { return "收件箱" },
 				func() bool { return p.Chip() == "unread" },
 				func() { p.SetChip("unread"); p.CloseDetail() }),
+			bottomTab(cx, p, lucide.Layers, func() string { return "全部条目" },
+				func() bool { return p.Chip() == "all" },
+				func() { p.SetChip("all"); p.CloseDetail() }),
 			bottomTab(cx, p, lucide.Star, func() string { return "星标" },
 				func() bool { return p.Chip() == "star" },
 				func() { p.SetChip("star"); p.CloseDetail() }),
 			bottomTab(cx, p, lucide.Archive, func() string { return "已归档" },
 				func() bool { return p.Chip() == "archived" },
 				func() { p.SetChip("archived"); p.CloseDetail() }),
-			syncTab,
 		),
 	)
 }
