@@ -58,9 +58,8 @@ func (a *app) refreshYouTubeState() {
 	customID := a.cfg.YouTubeCustomClientID
 	cx := a.cx
 	go func() {
-		customSecret, _, _ := cx.Secrets().Get(secretYouTubeCustomClientSecret)
+		clientID, _ := resolveYouTubeClientFromSecrets(cx, customID)
 		refresh, _, _ := cx.Secrets().Get(secretYouTubeRefreshToken)
-		clientID, _ := resolveYouTubeClient(customID, customSecret)
 		hasClient := clientID != ""
 		hasRefresh := strings.TrimSpace(refresh) != ""
 		cx.Post(func() {
@@ -108,8 +107,7 @@ func (a *app) connectYouTube() {
 	customID := a.cfg.YouTubeCustomClientID
 	cx := a.cx
 	go func() {
-		customSecret, _, _ := cx.Secrets().Get(secretYouTubeCustomClientSecret)
-		clientID, clientSecret := resolveYouTubeClient(customID, customSecret)
+		clientID, clientSecret := resolveYouTubeClientFromSecrets(cx, customID)
 		cx.Post(func() { a.startYouTubeAuth(clientID, clientSecret) })
 	}()
 }
@@ -272,11 +270,7 @@ func (a *app) cancelYouTubeAuth() {
 		a.ytAuthCancel()
 		a.ytAuthCancel = nil
 	}
-	status := a.ytPrevStatus
-	if status == "" || status == settingsui.YouTubeStatusWaiting {
-		status = settingsui.YouTubeStatusNeedsAuth
-	}
-	v.Status = status
+	v.Status = normalizeYouTubeAuthStatus(a.ytPrevStatus)
 	v.Error = ""
 	a.ytView.Set(v)
 	a.setYouTubeFeedback("已取消 YouTube 授权。")
@@ -289,11 +283,7 @@ func (a *app) applyYouTubeAuthOutcome(seq int, out ytAuthOutcome) {
 	a.ytAuthCancel = nil
 	v := a.ytView.Get()
 	if out.errText != "" {
-		status := out.status
-		if status == "" || status == settingsui.YouTubeStatusWaiting {
-			status = settingsui.YouTubeStatusNeedsAuth
-		}
-		v.Status = status
+		v.Status = normalizeYouTubeAuthStatus(out.status)
 		v.Error = out.errText
 		a.ytView.Set(v)
 		a.setYouTubeFeedback(out.errText)
@@ -317,23 +307,14 @@ func (a *app) applyYouTubeAuthOutcome(seq int, out ytAuthOutcome) {
 	v.Liked = a.cfg.youtubeLikedValue()
 	a.ytView.Set(v)
 
-	likedChosen, likedVal := a.cfg.YouTubeLikedChosen, a.cfg.YouTubeLiked
-	playlists := append([]youtubePlaylistSetting(nil), a.cfg.YouTubePlaylists...)
-	cx := a.cx
-	go func() {
-		err := a.updateSettings(func(s *settings) {
-			s.YouTubeLikedChosen = likedChosen
-			s.YouTubeLiked = likedVal
-			s.YouTubePlaylists = playlists
-		})
-		if err != nil {
-			cx.Post(func() { a.setYouTubeFeedback("YouTube 设置保存失败：" + err.Error()) })
-		}
-	}()
+	persistErr := a.persistYouTubeSelection()
 	if out.listErr != nil {
 		a.setYouTubeFeedback("YouTube 已连接，但列出播放列表失败：" + out.listErr.Error())
 	} else {
 		a.setYouTubeFeedback("YouTube 已连接，正在同步收藏…")
+	}
+	if persistErr != nil {
+		a.setYouTubeFeedback("YouTube 已连接，但设置保存失败：" + persistErr.Error())
 	}
 	a.tryAutoSyncYouTube()
 }
@@ -343,26 +324,36 @@ func (a *app) disconnectYouTube() {
 	if v.waiting() {
 		a.cancelYouTubeAuth()
 	}
-	customID := a.cfg.YouTubeCustomClientID
-	cx := a.cx
+	a.ytAuthSeq++
+	if a.ytAuthCancel != nil {
+		a.ytAuthCancel()
+		a.ytAuthCancel = nil
+	}
+	a.ytStateSeq++
+	a.ytSyncSeq++
 	a.ytAccessToken, a.ytAccessExpiry = "", time.Time{}
 	a.ytAutoSynced = false
+	cur := a.ytView.Get()
+	cur.Busy = false
+	a.ytView.Set(cur)
+	customID := a.cfg.YouTubeCustomClientID
+	cx := a.cx
 	go func() {
 		err := cx.Secrets().Delete(secretYouTubeRefreshToken)
-		customSecret, _, _ := cx.Secrets().Get(secretYouTubeCustomClientSecret)
-		clientID, _ := resolveYouTubeClient(customID, customSecret)
+		clientID, _ := resolveYouTubeClientFromSecrets(cx, customID)
 		hasClient := clientID != ""
 		cx.Post(func() {
 			if err != nil {
 				a.setYouTubeFeedback("断开 YouTube 连接失败：" + err.Error())
+				a.refreshYouTubeState()
 				return
 			}
-			cur := a.ytView.Get()
-			cur.Status = initialYouTubeStatus(false, hasClient)
-			cur.Channel = ""
-			cur.Error = ""
-			cur.Busy = false
-			a.ytView.Set(cur)
+			v := a.ytView.Get()
+			v.Status = initialYouTubeStatus(false, hasClient)
+			v.Channel = ""
+			v.Error = ""
+			v.Busy = false
+			a.ytView.Set(v)
 			a.setYouTubeFeedback("已断开 YouTube 连接，已入库条目保留。")
 		})
 	}()
@@ -374,7 +365,9 @@ func (a *app) toggleYouTubeLiked(checked bool) {
 	a.ytView.Set(v)
 	a.cfg.YouTubeLiked = checked
 	a.cfg.YouTubeLikedChosen = true
-	a.persistYouTubeSelection()
+	if err := a.persistYouTubeSelection(); err != nil {
+		a.setYouTubeFeedback("YouTube 设置保存失败：" + err.Error())
+	}
 }
 
 func (a *app) toggleYouTubePlaylist(id string, checked bool) {
@@ -388,23 +381,19 @@ func (a *app) toggleYouTubePlaylist(id string, checked bool) {
 	v.Playlists = playlists
 	a.ytView.Set(v)
 	a.cfg.YouTubePlaylists = append([]youtubePlaylistSetting(nil), playlists...)
-	a.persistYouTubeSelection()
+	if err := a.persistYouTubeSelection(); err != nil {
+		a.setYouTubeFeedback("YouTube 设置保存失败：" + err.Error())
+	}
 }
 
-func (a *app) persistYouTubeSelection() {
+func (a *app) persistYouTubeSelection() error {
 	liked, chosen := a.cfg.YouTubeLiked, a.cfg.YouTubeLikedChosen
 	playlists := append([]youtubePlaylistSetting(nil), a.cfg.YouTubePlaylists...)
-	cx := a.cx
-	go func() {
-		err := a.updateSettings(func(s *settings) {
-			s.YouTubeLiked = liked
-			s.YouTubeLikedChosen = chosen
-			s.YouTubePlaylists = playlists
-		})
-		if err != nil {
-			cx.Post(func() { a.setYouTubeFeedback("YouTube 设置保存失败：" + err.Error()) })
-		}
-	}()
+	return a.updateSettings(func(s *settings) {
+		s.YouTubeLiked = liked
+		s.YouTubeLikedChosen = chosen
+		s.YouTubePlaylists = playlists
+	})
 }
 
 func (a *app) toggleYouTubeCustomEdit() {
@@ -434,15 +423,13 @@ func (a *app) saveYouTubeCustomClient() {
 			a.ytCustomIDDraft.Set("")
 			a.ytCustomSecretDraft.Set("")
 			a.ytEditingCustom.Set(false)
-			go func() {
-				if err := a.updateSettings(func(s *settings) { s.YouTubeCustomClientID = id }); err != nil {
-					cx.Post(func() {
-						a.setYouTubeFeedback("自定义 OAuth 客户端已生效，但持久化失败：" + err.Error())
-					})
-				}
-			}()
-			a.setYouTubeFeedback("已保存自定义 OAuth 客户端凭据。")
+			persistErr := a.updateSettings(func(s *settings) { s.YouTubeCustomClientID = id })
 			a.refreshYouTubeState()
+			if persistErr != nil {
+				a.setYouTubeFeedback("自定义 OAuth 客户端已生效，但持久化失败：" + persistErr.Error())
+				return
+			}
+			a.setYouTubeFeedback("已保存自定义 OAuth 客户端凭据。")
 		})
 	}()
 }
@@ -458,9 +445,13 @@ func (a *app) clearYouTubeCustomClient() {
 			}
 			a.cfg.YouTubeCustomClientID = ""
 			a.ytEditingCustom.Set(false)
-			go func() { _ = a.updateSettings(func(s *settings) { s.YouTubeCustomClientID = "" }) }()
-			a.setYouTubeFeedback("已清除自定义 OAuth 客户端，将使用内置客户端。")
+			persistErr := a.updateSettings(func(s *settings) { s.YouTubeCustomClientID = "" })
 			a.refreshYouTubeState()
+			if persistErr != nil {
+				a.setYouTubeFeedback("自定义 OAuth 客户端已清除，但设置保存失败：" + persistErr.Error())
+				return
+			}
+			a.setYouTubeFeedback("已清除自定义 OAuth 客户端，将使用内置客户端。")
 		})
 	}()
 }
@@ -492,6 +483,8 @@ func (a *app) syncYouTube(auto bool) {
 		}
 		return
 	}
+	a.ytSyncSeq++
+	seq := a.ytSyncSeq
 	v.Busy = true
 	a.ytView.Set(v)
 	if !auto {
@@ -505,27 +498,35 @@ func (a *app) syncYouTube(auto bool) {
 	go func() {
 		httpClient := &http.Client{Timeout: 30 * time.Second}
 		fail := func(status string, err error) {
-			a.applyYouTubeSyncResult(ytSyncResult{auto: auto, status: status, err: err})
+			cx.Post(func() {
+				a.applyYouTubeSyncResult(seq, ytSyncResult{auto: auto, status: status, err: err})
+			})
 		}
-		customSecret, _, _ := cx.Secrets().Get(secretYouTubeCustomClientSecret)
 		refreshTok, ok, secErr := cx.Secrets().Get(secretYouTubeRefreshToken)
 		if secErr != nil || !ok || strings.TrimSpace(refreshTok) == "" {
-			cx.Post(func() { fail(settingsui.YouTubeStatusNeedsAuth, errYouTubeNotAuthorized) })
+			fail(settingsui.YouTubeStatusNeedsAuth, errYouTubeNotAuthorized)
 			return
 		}
-		clientID, clientSecret := resolveYouTubeClient(customID, customSecret)
+		clientID, clientSecret := resolveYouTubeClientFromSecrets(cx, customID)
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		tok := youtube.Token{AccessToken: accessToken}
 		needRefresh := strings.TrimSpace(accessToken) == "" || (!accessExpiry.IsZero() && time.Until(accessExpiry) < time.Minute)
-		if needRefresh {
+		refresh := func() (youtube.Token, bool) {
 			newTok, err := youtube.RefreshToken(ctx, httpClient, clientID, clientSecret, refreshTok)
 			if err != nil {
 				status := settingsui.YouTubeStatusConnected
 				if errors.Is(err, youtube.ErrAuthExpired) {
 					status = settingsui.YouTubeStatusExpired
 				}
-				cx.Post(func() { fail(status, err) })
+				fail(status, err)
+				return youtube.Token{}, false
+			}
+			return newTok, true
+		}
+		if needRefresh {
+			newTok, ok := refresh()
+			if !ok {
 				return
 			}
 			tok = newTok
@@ -533,13 +534,8 @@ func (a *app) syncYouTube(auto bool) {
 		client := &youtube.Client{AccessToken: tok.AccessToken, HTTP: httpClient}
 		out := fetchYouTubeLists(ctx, client, liked, playlists)
 		if errors.Is(out.err, youtube.ErrUnauthorized) {
-			newTok, err := youtube.RefreshToken(ctx, httpClient, clientID, clientSecret, refreshTok)
-			if err != nil {
-				status := settingsui.YouTubeStatusConnected
-				if errors.Is(err, youtube.ErrAuthExpired) {
-					status = settingsui.YouTubeStatusExpired
-				}
-				cx.Post(func() { fail(status, err) })
+			newTok, ok := refresh()
+			if !ok {
 				return
 			}
 			tok = newTok
@@ -547,7 +543,7 @@ func (a *app) syncYouTube(auto bool) {
 			out = fetchYouTubeLists(ctx, client, liked, playlists)
 		}
 		if out.err != nil {
-			cx.Post(func() { fail(settingsui.YouTubeStatusConnected, out.err) })
+			fail(settingsui.YouTubeStatusConnected, out.err)
 			return
 		}
 		items := youtube.MapItems(out.lists, time.Now())
@@ -555,7 +551,7 @@ func (a *app) syncYouTube(auto bool) {
 			out.channel = channel
 		}
 		cx.Post(func() {
-			a.applyYouTubeSyncResult(ytSyncResult{
+			a.applyYouTubeSyncResult(seq, ytSyncResult{
 				auto: auto, token: tok, channel: out.channel, items: items, partialErr: out.partial,
 			})
 		})
@@ -614,12 +610,17 @@ func fetchYouTubeLists(ctx context.Context, client *youtube.Client, liked bool, 
 	return out
 }
 
-func (a *app) applyYouTubeSyncResult(res ytSyncResult) {
+func (a *app) applyYouTubeSyncResult(seq int, res ytSyncResult) {
+	if seq != a.ytSyncSeq {
+		return
+	}
 	v := a.ytView.Get()
 	v.Busy = false
 	if res.token.AccessToken != "" {
 		a.ytAccessToken = res.token.AccessToken
-		a.ytAccessExpiry = res.token.ExpiresAt
+		if !res.token.ExpiresAt.IsZero() {
+			a.ytAccessExpiry = res.token.ExpiresAt
+		}
 	}
 	if res.err != nil {
 		if res.status != "" {

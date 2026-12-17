@@ -18,12 +18,12 @@ import (
 const (
 	DefaultAuthEndpoint  = "https://accounts.google.com/o/oauth2/v2/auth"
 	DefaultTokenEndpoint = "https://oauth2.googleapis.com/token"
-	ReadOnlyScope        = "https://www.googleapis.com/auth/youtube.readonly"
 )
 
 var (
 	AuthEndpoint  = DefaultAuthEndpoint
 	TokenEndpoint = DefaultTokenEndpoint
+	ReadOnlyScope = "https://www.googleapis.com/auth/youtube.readonly"
 )
 
 var ErrAuthExpired = errors.New("youtube: authorization expired or revoked")

@@ -95,6 +95,7 @@ type app struct {
 	ytAuthCancel        context.CancelFunc
 	ytAuthSeq           int
 	ytStateSeq          int
+	ytSyncSeq           int
 	ytPrevStatus        string
 	ytAutoSynced        bool
 	searchRef           *core.Ref

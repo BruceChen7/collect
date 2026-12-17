@@ -35,13 +35,14 @@ release:
 	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null; then echo "release: tag v$$version already exists" >&2; exit 1; fi; \
 	targets="$(RELEASE_TARGET)"; \
 	verify_targets="$$(printf '%s' "$$targets" | tr ',' ' ')"; \
-	yt_ldflags=""; \
-	if [ -n "$${COLLECT_YOUTUBE_CLIENT_ID:-}" ] && [ -n "$${COLLECT_YOUTUBE_CLIENT_SECRET:-}" ]; then yt_ldflags="-X collect/internal/app.builtinYouTubeClientID=$${COLLECT_YOUTUBE_CLIENT_ID} -X collect/internal/app.builtinYouTubeClientSecret=$${COLLECT_YOUTUBE_CLIENT_SECRET}"; fi; \
+	yt_id="$${COLLECT_YOUTUBE_CLIENT_ID:-$$(cat "$(SECRETS_DIR)/youtube-client-id.txt" 2>/dev/null || true)}"; \
+	yt_secret="$${COLLECT_YOUTUBE_CLIENT_SECRET:-$$(cat "$(SECRETS_DIR)/youtube-client-secret.txt" 2>/dev/null || true)}"; \
+	if [ -z "$$yt_id" ] || [ -z "$$yt_secret" ]; then echo "release: missing COLLECT_YOUTUBE_CLIENT_ID / COLLECT_YOUTUBE_CLIENT_SECRET (or $(SECRETS_DIR)/youtube-client-id.txt + youtube-client-secret.txt)" >&2; exit 1; fi; \
+	yt_ldflags="-X collect/internal/app.builtinYouTubeClientID=$$yt_id -X collect/internal/app.builtinYouTubeClientSecret=$$yt_secret"; \
 	export NSGO_UPDATES_KEY="$$key" NSGO_KEYSTORE_PASSWORD="$$ks_pass" NSGO_KEY_PASSWORD="$$key_pass"; \
 	rm -rf dist/releases; \
 	$(NSGO) check; \
-	set -- build -target "$$targets" -keystore "$$keystore" -key-alias "$$alias" -release-notes "$$notes"; \
-	if [ -n "$$yt_ldflags" ]; then set -- "$$@" -ldflags "$$yt_ldflags"; fi; \
+	set -- build -target "$$targets" -keystore "$$keystore" -key-alias "$$alias" -release-notes "$$notes" -ldflags "$$yt_ldflags"; \
 	$(NSGO) "$$@"; \
 	mise exec -- scripts/verify-release.sh "$$version" $$verify_targets; \
 	git tag "v$$version"; \

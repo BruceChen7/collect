@@ -16,6 +16,35 @@ type youtubeView struct {
 	CustomSaved bool
 }
 
+type youtubeStatusMeta struct {
+	rail  string
+	title string
+	pill  string
+	tone  settingsui.TokenTone
+}
+
+var youtubeStatusMetas = map[string]youtubeStatusMeta{
+	settingsui.YouTubeStatusNeedsClient: {rail: "未配置", title: "未配置 OAuth 客户端", pill: "未配置", tone: settingsui.TokenToneDanger},
+	settingsui.YouTubeStatusNeedsAuth:   {rail: "未连接", title: "未连接", pill: "未连接", tone: settingsui.TokenToneNeutral},
+	settingsui.YouTubeStatusWaiting:     {rail: "等待授权", title: "等待浏览器授权…", pill: "等待授权", tone: settingsui.TokenToneNeutral},
+	settingsui.YouTubeStatusConnected:   {rail: "已连接", title: "已连接", pill: "已连接", tone: settingsui.TokenToneAccent},
+	settingsui.YouTubeStatusExpired:     {rail: "需重连", title: "授权已过期", pill: "授权过期", tone: settingsui.TokenToneDanger},
+}
+
+func youtubeStatusMetaFor(status string) youtubeStatusMeta {
+	if m, ok := youtubeStatusMetas[status]; ok {
+		return m
+	}
+	return youtubeStatusMetas[settingsui.YouTubeStatusNeedsAuth]
+}
+
+func normalizeYouTubeAuthStatus(status string) string {
+	if status == "" || status == settingsui.YouTubeStatusWaiting {
+		return settingsui.YouTubeStatusNeedsAuth
+	}
+	return status
+}
+
 func initialYouTubeStatus(hasRefreshToken, hasClient bool) string {
 	if !hasClient {
 		return settingsui.YouTubeStatusNeedsClient
@@ -65,33 +94,11 @@ func (v youtubeView) enabledSelection() (bool, []youtubePlaylistSetting) {
 }
 
 func (v youtubeView) railStatus() string {
-	switch v.Status {
-	case settingsui.YouTubeStatusConnected:
-		return "已连接"
-	case settingsui.YouTubeStatusWaiting:
-		return "等待授权"
-	case settingsui.YouTubeStatusExpired:
-		return "需重连"
-	case settingsui.YouTubeStatusNeedsClient:
-		return "未配置"
-	default:
-		return "未连接"
-	}
+	return youtubeStatusMetaFor(v.Status).rail
 }
 
 func (v youtubeView) title() string {
-	switch v.Status {
-	case settingsui.YouTubeStatusConnected:
-		return "已连接"
-	case settingsui.YouTubeStatusWaiting:
-		return "等待浏览器授权…"
-	case settingsui.YouTubeStatusExpired:
-		return "授权已过期"
-	case settingsui.YouTubeStatusNeedsClient:
-		return "未配置 OAuth 客户端"
-	default:
-		return "未连接"
-	}
+	return youtubeStatusMetaFor(v.Status).title
 }
 
 func (v youtubeView) statusText() string {
@@ -113,16 +120,6 @@ func (v youtubeView) statusText() string {
 }
 
 func (v youtubeView) pill() (string, settingsui.TokenTone) {
-	switch v.Status {
-	case settingsui.YouTubeStatusConnected:
-		return "已连接", settingsui.TokenToneAccent
-	case settingsui.YouTubeStatusWaiting:
-		return "等待授权", settingsui.TokenToneNeutral
-	case settingsui.YouTubeStatusExpired:
-		return "授权过期", settingsui.TokenToneDanger
-	case settingsui.YouTubeStatusNeedsClient:
-		return "未配置", settingsui.TokenToneDanger
-	default:
-		return "未连接", settingsui.TokenToneNeutral
-	}
+	m := youtubeStatusMetaFor(v.Status)
+	return m.pill, m.tone
 }

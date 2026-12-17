@@ -156,3 +156,24 @@ func TestRefreshTokenNetworkErrorIsNotAuthExpired(t *testing.T) {
 		t.Fatalf("err = %v, want network error", err)
 	}
 }
+
+func TestExchangeCodeFailureMapping(t *testing.T) {
+	withTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Bad Request"}`))
+	})
+	_, err := ExchangeCode(context.Background(), http.DefaultClient, "cid", "csecret", "http://127.0.0.1:1234/callback", "bad-code", "verifier")
+	if !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("err = %v, want ErrAuthExpired", err)
+	}
+	withTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Missing code"}`))
+	})
+	_, err = ExchangeCode(context.Background(), http.DefaultClient, "cid", "csecret", "http://127.0.0.1:1234/callback", "", "verifier")
+	if err == nil || errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("err = %v, want generic oauth error", err)
+	}
+}

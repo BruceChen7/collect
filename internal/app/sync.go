@@ -20,6 +20,9 @@ func (a *app) syncAll() {
 	a.syncRaindrop()
 	a.syncRSS(false)
 	a.syncTelegram()
+	if a.ytView.Get().connected() {
+		a.syncYouTube(false)
+	}
 }
 
 func (a *app) syncRaindrop() {

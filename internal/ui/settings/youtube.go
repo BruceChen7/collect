@@ -6,8 +6,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-
-	"collect/internal/ui/kit"
 )
 
 const youtubeDesc = "用 Google 账号只读连接（youtube.readonly），持续同步点赞视频与自选的自建播放列表；稍后观看不在官方 API 开放范围。"
@@ -17,33 +15,10 @@ func youtubeRailStatus(pg page) string {
 }
 
 func youtubeStatusPill(cx *core.Scope, pg page) core.Node {
-	accent := func() bool { return pg.p.YouTube.View().PillTone == TokenToneAccent }
-	danger := func() bool { return pg.p.YouTube.View().PillTone == TokenToneDanger }
-	label := func() string { return pg.p.YouTube.View().PillLabel }
-	return core.View{
-		StyleFunc: func() core.Style {
-			c := ui.ColorsOf(cx)
-			bg := c.Hover()
-			if accent() {
-				bg = ui.Alpha(c.Accent(), 0.12)
-			} else if danger() {
-				bg = ui.Alpha(c.Danger(), 0.12)
-			}
-			return core.Style{
-				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4,
-				Height: core.Pt(20), Padding: core.Symmetric(0, 7), CornerRadius: 6, Background: bg,
-			}
-		},
-		Children: []core.Node{kit.Txtf(cx, label, 11, core.FontWeightSemibold, func() core.Color {
-			if accent() {
-				return ui.ColorsOf(cx).Accent()
-			}
-			if danger() {
-				return ui.ColorsOf(cx).Danger()
-			}
-			return ui.ColorsOf(cx).Muted()
-		})},
-	}
+	return statePill(cx,
+		func() string { return pg.p.YouTube.View().PillLabel },
+		func() TokenTone { return pg.p.YouTube.View().PillTone },
+	)
 }
 
 func youtubeBody(cx *core.Scope, pg page) core.Node {
@@ -113,7 +88,7 @@ func youtubeBody(cx *core.Scope, pg page) core.Node {
 		func(r YouTubePlaylistRow) string { return r.ID },
 		func(cx2 *core.Scope, item func() YouTubePlaylistRow, index func() int) core.Node {
 			idx := core.Untracked(cx2, index)
-			return ui.Checkbox{
+			return pg.checkbox(ui.Checkbox{
 				TestID:  fmt.Sprintf("youtubePlaylist-%d", idx),
 				Checked: func() bool { return item().Enabled },
 				OnChange: func(checked bool) {
@@ -126,19 +101,17 @@ func youtubeBody(cx *core.Scope, pg page) core.Node {
 					}
 					return r.Title
 				},
-				Style: core.Style{MinHeight: core.Pt(32), Width: core.Pct(100)},
-			}
+			})
 		},
 	)
 
 	selectionCard := pg.card(core.Symmetric(12, 14), 6,
-		ui.Checkbox{
+		pg.checkbox(ui.Checkbox{
 			TestID:   "youtubeLiked",
 			Checked:  func() bool { return v().Liked },
 			OnChange: p.YouTube.OnToggleLiked,
 			Text:     "点赞视频（Liked videos）",
-			Style:    core.Style{MinHeight: core.Pt(32), Width: core.Pct(100)},
-		},
+		}),
 		core.Show{When: func() bool { return len(v().Playlists) > 0 }, Then: func(*core.Scope) core.Node {
 			return col(core.Style{Gap: 2}, playlistRows)
 		}},

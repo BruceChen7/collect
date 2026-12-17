@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +36,48 @@ func withYouTubeEndpoints(t *testing.T, tokenURL, apiBase string) {
 	t.Cleanup(func() {
 		youtube.TokenEndpoint, youtube.APIBase = oldToken, oldAPI
 	})
+}
+
+func parseOpenedYouTubeAuth(t *testing.T, app *nsgotest.App) (redirectURI, state string) {
+	t.Helper()
+	var authURL string
+	for _, u := range app.OpenedURLs {
+		if strings.HasPrefix(u, youtube.DefaultAuthEndpoint+"?") {
+			authURL = u
+		}
+	}
+	if authURL == "" {
+		t.Fatalf("no auth URL opened: %v", app.OpenedURLs)
+	}
+	parsed, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	return q.Get("redirect_uri"), q.Get("state")
+}
+
+func getCallback(t *testing.T, callbackURL string) int {
+	t.Helper()
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(callbackURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func waitSettings(t *testing.T, path string, cond func(settings) bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, err := loadSettings(path); err == nil && cond(s) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("settings condition not met in %s", path)
 }
 
 func TestInitialYouTubeStatusAndViewHelpers(t *testing.T) {
@@ -307,12 +352,12 @@ func TestYouTubeSettingsConnectedAndDisconnect(t *testing.T) {
 	waitText(t, app, "连接 YouTube")
 }
 
-func TestYouTubeManualSyncUpsertsItemsAndDetailShowsVideoCard(t *testing.T) {
+func TestYouTubeManualSyncUpsertsPreservesLocalStateAndDisconnectRetention(t *testing.T) {
 	setBuiltinYouTubeClient(t, "built-id", "built-secret")
-	var tokenHits, channelsHits, itemHits int
+	var tokenHits, channelsHits, itemHits atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		tokenHits++
+		tokenHits.Add(1)
 		_ = r.ParseForm()
 		if r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != "rt-sync" {
 			t.Errorf("token form = %v", r.PostForm)
@@ -320,18 +365,21 @@ func TestYouTubeManualSyncUpsertsItemsAndDetailShowsVideoCard(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"at-sync","expires_in":3600,"token_type":"Bearer"}`))
 	})
 	mux.HandleFunc("/channels", func(w http.ResponseWriter, r *http.Request) {
-		channelsHits++
+		channelsHits.Add(1)
 		if r.Header.Get("Authorization") != "Bearer at-sync" {
 			t.Errorf("channels auth = %q", r.Header.Get("Authorization"))
 		}
 		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"我的频道"},"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}`))
 	})
 	mux.HandleFunc("/playlistItems", func(w http.ResponseWriter, r *http.Request) {
-		itemHits++
+		itemHits.Add(1)
 		if r.URL.Query().Get("playlistId") != "LL" {
 			t.Errorf("playlistId = %q", r.URL.Query().Get("playlistId"))
 		}
-		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"为什么大多数 AI 产品活不过三年","description":"这期我们聊了聊 AI 产品留存。","channelTitle":"硅谷101","publishedAt":"2026-12-15T14:10:00Z","resourceId":{"videoId":"vid-1"},"thumbnails":{"high":{"url":"https://i.ytimg.com/vi/vid-1/hqdefault.jpg","width":480,"height":360}}},"contentDetails":{"videoId":"vid-1","videoPublishedAt":"2025-11-02T00:00:00Z"}}]}`))
+		_, _ = w.Write([]byte(`{"items":[
+			{"snippet":{"title":"为什么大多数 AI 产品活不过三年","description":"这期我们聊了聊 AI 产品留存。","channelTitle":"硅谷101","publishedAt":"2026-12-15T14:10:00Z","resourceId":{"videoId":"vid-1"},"thumbnails":{"high":{"url":"https://i.ytimg.com/vi/vid-1/hqdefault.jpg","width":480,"height":360}}},"contentDetails":{"videoId":"vid-1","videoPublishedAt":"2025-11-02T00:00:00Z"}},
+			{"snippet":{"title":"第二个 YouTube 视频","description":"第二条描述","channelTitle":"另一个频道","publishedAt":"2026-12-14T10:00:00Z","resourceId":{"videoId":"vid-2"},"thumbnails":{"high":{"url":"https://i.ytimg.com/vi/vid-2/hqdefault.jpg","width":480,"height":360}}},"contentDetails":{"videoId":"vid-2","videoPublishedAt":"2025-12-01T00:00:00Z"}}
+		]}`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -350,30 +398,265 @@ func TestYouTubeManualSyncUpsertsItemsAndDetailShowsVideoCard(t *testing.T) {
 	app.Press("id:closeSettings")
 	app.Press("id:syncYouTubeBtn")
 	app.WaitUntil(5*time.Second, func() bool {
-		return hasExactText(app, "为什么大多数 AI 产品活不过三年")
+		return hasExactText(app, "为什么大多数 AI 产品活不过三年") && hasExactText(app, "第二个 YouTube 视频")
 	})
 	app.WaitUntil(3*time.Second, func() bool {
-		return hasExactText(app, "YouTube 同步完成：共 1 条，新增 1 条。")
+		return hasExactText(app, "YouTube 同步完成：共 2 条，新增 2 条。")
 	})
-	if tokenHits != 1 || channelsHits != 1 || itemHits != 1 {
-		t.Fatalf("hits token=%d channels=%d items=%d", tokenHits, channelsHits, itemHits)
-	}
 
 	app.Press("text:为什么大多数 AI 产品活不过三年")
 	waitText(t, app, "YouTube · 点赞视频")
 	waitText(t, app, "上方为 YouTube 视频封面。")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	app.Press("id:youtubeCoverLink")
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, u := range app.OpenedURLs {
+			if u == "https://www.youtube.com/watch?v=vid-1" {
+				return true
+			}
+		}
+		return false
+	})
+	app.Press("id:starToggle")
+	waitText(t, app, "已星标")
+
+	app.Press("text:第二个 YouTube 视频")
+	waitText(t, app, "第二条描述")
+	app.Press("id:deleteItem")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:deleteConfirm") })
+	app.Press("id:deleteConfirm")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:deleteDialog") })
+
+	app.Press("id:syncYouTubeBtn")
+	app.WaitUntil(3*time.Second, func() bool {
+		return hasExactText(app, "YouTube 同步完成：共 2 条，新增 0 条。")
+	})
+	if tokenHits.Load() != 1 {
+		t.Fatalf("token hits = %d, want 1 (cached access token reused)", tokenHits.Load())
+	}
+	if channelsHits.Load() != 2 || itemHits.Load() != 2 {
+		t.Fatalf("hits channels=%d items=%d, want 2/2", channelsHits.Load(), itemHits.Load())
+	}
+
+	app.Press("id:chipTabs >> text:星标")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "为什么大多数 AI 产品活不过三年") })
+	app.Press("id:chipTabs >> text:未读")
+	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "第二个 YouTube 视频") })
+	app.Press("id:chipTabs >> text:全部")
+	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "第二个 YouTube 视频") })
+
+	app.Press("id:settingsButton")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已连接") })
+	app.Press("id:youtubeDisconnect")
+	app.WaitUntil(3*time.Second, func() bool {
+		return hasExactText(app, "已断开 YouTube 连接，已入库条目保留。")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, v := range app.Secrets.Items() {
+			if v == "rt-sync" {
+				return false
+			}
+		}
+		return true
+	})
+	app.Press("id:closeSettings")
+	app.Press("id:chipTabs >> text:星标")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "为什么大多数 AI 产品活不过三年") })
 }
 
-func TestYouTubeSyncInvalidGrantShowsReconnect(t *testing.T) {
+func TestYouTubeAuthFullFlowCallbackStateAndPlaylistPersistence(t *testing.T) {
 	setBuiltinYouTubeClient(t, "built-id", "built-secret")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`))
-	}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		if got := r.PostForm.Get("code"); got != "good-code" {
+			t.Errorf("code = %q", got)
+		}
+		if r.PostForm.Get("code_verifier") == "" {
+			t.Error("missing code_verifier")
+		}
+		if r.PostForm.Get("client_id") != "built-id" || r.PostForm.Get("client_secret") != "built-secret" {
+			t.Errorf("client = %q / %q", r.PostForm.Get("client_id"), r.PostForm.Get("client_secret"))
+		}
+		_, _ = w.Write([]byte(`{"access_token":"at-new","refresh_token":"rt-new","expires_in":3600,"token_type":"Bearer"}`))
+	})
+	mux.HandleFunc("/channels", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"我的频道"},"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}`))
+	})
+	mux.HandleFunc("/playlists", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[
+			{"id":"PL1","snippet":{"title":"产品灵感"},"contentDetails":{"itemCount":24}},
+			{"id":"PL2","snippet":{"title":"技术收藏"},"contentDetails":{"itemCount":18}}
+		]}`))
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	withYouTubeEndpoints(t, srv.URL, srv.URL)
+	withYouTubeEndpoints(t, srv.URL+"/token", srv.URL)
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Press("id:settingsTab-youtube")
+	waitText(t, app, "连接 YouTube")
+	app.Press("id:youtubeConnect")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "等待浏览器授权…") })
+
+	redirectURI, state := parseOpenedYouTubeAuth(t, app)
+	if !strings.HasPrefix(redirectURI, "http://127.0.0.1:") {
+		t.Fatalf("redirect_uri = %q", redirectURI)
+	}
+	if code := getCallback(t, redirectURI+"?code=bad&state=wrong"); code != http.StatusBadRequest {
+		t.Fatalf("state mismatch status = %d, want 400", code)
+	}
+	if !hasExactText(app, "等待浏览器授权…") {
+		t.Fatal("state mismatch should keep waiting state")
+	}
+	if code := getCallback(t, redirectURI+"?code=good-code&state="+url.QueryEscape(state)); code != http.StatusOK {
+		t.Fatalf("callback status = %d, want 200", code)
+	}
+	app.WaitUntil(5*time.Second, func() bool { return hasExactText(app, "已连接") })
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, v := range app.Secrets.Items() {
+			if v == "rt-new" {
+				return true
+			}
+		}
+		return false
+	})
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	waitSettings(t, settingsPath, func(s settings) bool {
+		return s.YouTubeLikedChosen && s.YouTubeLiked &&
+			len(s.YouTubePlaylists) == 2 &&
+			s.YouTubePlaylists[0].ID == "PL1" && s.YouTubePlaylists[0].Title == "产品灵感" && s.YouTubePlaylists[0].Count == 24 &&
+			s.YouTubePlaylists[1].ID == "PL2" && s.YouTubePlaylists[1].Title == "技术收藏" && !s.YouTubePlaylists[0].Enabled && !s.YouTubePlaylists[1].Enabled
+	})
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:youtubePlaylist-0") && app.Exists("id:youtubePlaylist-1") })
+	waitText(t, app, "产品灵感 · 24 条")
+
+	app.Press("id:youtubePlaylist-1")
+	waitSettings(t, settingsPath, func(s settings) bool {
+		return len(s.YouTubePlaylists) == 2 && !s.YouTubePlaylists[0].Enabled && s.YouTubePlaylists[1].Enabled
+	})
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已选 2 个列表") })
+
+	app.Press("id:youtubeLiked")
+	waitSettings(t, settingsPath, func(s settings) bool {
+		return s.YouTubeLikedChosen && !s.YouTubeLiked
+	})
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已选 1 个列表") })
+}
+
+func TestYouTubeAuthCallbackErrorReturnsToNeedsAuth(t *testing.T) {
+	setBuiltinYouTubeClient(t, "built-id", "built-secret")
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Press("id:settingsTab-youtube")
+	waitText(t, app, "连接 YouTube")
+	app.Press("id:youtubeConnect")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "等待浏览器授权…") })
+	redirectURI, state := parseOpenedYouTubeAuth(t, app)
+	if code := getCallback(t, redirectURI+"?error=access_denied&state="+url.QueryEscape(state)); code != http.StatusOK {
+		t.Fatalf("callback status = %d, want 200", code)
+	}
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "授权未完成：access_denied") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:youtubeConnect") })
+	waitText(t, app, "连接 YouTube")
+}
+
+func TestYouTubeSettingsNeedsClientCustomClientSaveAndClear(t *testing.T) {
+	setBuiltinYouTubeClient(t, "", "")
+	t.Setenv("COLLECT_YOUTUBE_CLIENT_ID", "")
+	t.Setenv("COLLECT_YOUTUBE_CLIENT_SECRET", "")
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Press("id:settingsTab-youtube")
+	waitText(t, app, "未配置 OAuth 客户端")
+	if app.Exists("id:youtubeConnect") {
+		t.Fatal("connect button should be hidden in needs_client state")
+	}
+	if !app.Exists("id:youtubeCustomID") || !app.Exists("id:youtubeCustomSecret") {
+		t.Fatal("custom client form should be visible in needs_client state")
+	}
+	app.Type("id:youtubeCustomID", "custom-id")
+	app.Type("id:youtubeCustomSecret", "custom-secret")
+	app.Press("id:youtubeSaveCustom")
+	waitText(t, app, "已保存自定义 OAuth 客户端凭据。")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:youtubeConnect") })
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, v := range app.Secrets.Items() {
+			if v == "custom-secret" {
+				return true
+			}
+		}
+		return false
+	})
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	waitSettings(t, settingsPath, func(s settings) bool { return s.YouTubeCustomClientID == "custom-id" })
+
+	app.Press("id:youtubeEditCustom")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:youtubeClearCustom") })
+	app.Press("id:youtubeClearCustom")
+	waitText(t, app, "已清除自定义 OAuth 客户端，将使用内置客户端。")
+	waitText(t, app, "未配置 OAuth 客户端")
+	waitSettings(t, settingsPath, func(s settings) bool { return s.YouTubeCustomClientID == "" })
+	app.WaitUntil(3*time.Second, func() bool {
+		for _, v := range app.Secrets.Items() {
+			if v == "custom-secret" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func TestYouTubeSyncInvalidGrantShowsReconnectAndKeepsItems(t *testing.T) {
+	setBuiltinYouTubeClient(t, "built-id", "built-secret")
+	var expire atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if expire.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"at-1","expires_in":1,"token_type":"Bearer"}`))
+	})
+	mux.HandleFunc("/channels", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"我的频道"},"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}`))
+	})
+	mux.HandleFunc("/playlistItems", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"过期测试视频","description":"保留检查","channelTitle":"频道","publishedAt":"2026-12-15T14:10:00Z","resourceId":{"videoId":"v-exp"},"thumbnails":{"high":{"url":"https://i.ytimg.com/vi/v-exp/hqdefault.jpg","width":480,"height":360}}},"contentDetails":{"videoId":"v-exp","videoPublishedAt":"2025-11-02T00:00:00Z"}}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	withYouTubeEndpoints(t, srv.URL+"/token", srv.URL)
 
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
@@ -387,12 +670,60 @@ func TestYouTubeSyncInvalidGrantShowsReconnect(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已连接") })
 	app.Press("id:closeSettings")
 	app.Press("id:syncYouTubeBtn")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "过期测试视频") })
+
+	expire.Store(true)
+	app.Press("id:syncYouTubeBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		return hasExactText(app, "YouTube 授权已过期或已撤销，请在「设置 → YouTube」重新连接 Google 账号（已入库条目保留）。")
 	})
 	app.Press("id:settingsButton")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:youtubeConnect") })
 	waitText(t, app, "重新连接 Google 账号")
+	app.Press("id:closeSettings")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "过期测试视频") })
+}
+
+func TestYouTubeSyncBusyLabelWhileRunning(t *testing.T) {
+	setBuiltinYouTubeClient(t, "built-id", "built-secret")
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = w.Write([]byte(`{"access_token":"at-busy","expires_in":3600,"token_type":"Bearer"}`))
+	})
+	mux.HandleFunc("/channels", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"我的频道"},"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}`))
+	})
+	mux.HandleFunc("/playlistItems", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"Busy 测试视频","publishedAt":"2026-12-15T14:10:00Z","resourceId":{"videoId":"v-busy"}},"contentDetails":{"videoId":"v-busy"}}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	withYouTubeEndpoints(t, srv.URL+"/token", srv.URL)
+
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-busy"}),
+	)
+	waitText(t, app, "统一收藏箱")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	app.Press("id:settingsTab-youtube")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已连接") })
+	app.Press("id:closeSettings")
+	app.Press("id:syncYouTubeBtn")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "正在同步 YouTube") })
+	unblock()
+	app.WaitUntil(5*time.Second, func() bool { return hasExactText(app, "YouTube 同步完成：共 1 条，新增 1 条。") })
+	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "正在同步 YouTube") })
 }
 
 func TestScreenshotSettingsYouTube(t *testing.T) {
