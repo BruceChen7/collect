@@ -16,13 +16,7 @@ func raindropBody(cx *core.Scope, pg page) core.Node {
 	onFocus, onBlur := pg.focusHandlers()
 
 	statusFn := func() string {
-		if strings.TrimSpace(p.Token.Draft()) != "" {
-			if p.Token.Saved() {
-				return "已修改 · 点击保存后替换钥匙串中的 token"
-			}
-			return "尚未保存 · 点击保存后写入系统钥匙串"
-		}
-		return p.Token.StateText()
+		return p.Token.View().StatusText
 	}
 	statusText := pg.paraf(statusFn, 12, colors.Muted)
 	statusText.MaxLines = 3
@@ -32,8 +26,7 @@ func raindropBody(cx *core.Scope, pg page) core.Node {
 			SVG: lucide.ShieldCheck(),
 			StyleFunc: func() core.Style {
 				c := ui.ColorsOf(cx).Muted()
-				switch p.Token.State() {
-				case tokenStateSaved, tokenStateEnv:
+				if p.Token.View().ShieldAccent {
 					c = ui.ColorsOf(cx).Accent()
 				}
 				return core.Style{Width: core.Pt(13), Height: core.Pt(13), Margin: core.Edges{Top: 2}, Color: c}
@@ -43,16 +36,11 @@ func raindropBody(cx *core.Scope, pg page) core.Node {
 	)
 
 	placeholder := func() string {
+		v := p.Token.View()
 		if pg.compact {
-			if p.Token.Saved() {
-				return "已保存 · 输入新 token 替换"
-			}
-			return "粘贴 Test token"
+			return v.PlaceholderCompact
 		}
-		if p.Token.Saved() {
-			return "已保存 · 输入新 token 可替换"
-		}
-		return "粘贴 app.raindrop.io → Settings → Integrations 的 Test token"
+		return v.Placeholder
 	}
 
 	tokenInput := pg.input(ui.Input{
@@ -81,7 +69,7 @@ func raindropBody(cx *core.Scope, pg page) core.Node {
 	)
 
 	actions := row(core.Style{AlignItems: core.AlignCenter, Gap: 8},
-		core.Show{When: func() bool { return p.Token.Saved() }, Then: func(*core.Scope) core.Node {
+		core.Show{When: func() bool { return p.Token.View().CanClear }, Then: func(*core.Scope) core.Node {
 			return pg.dangerTextButton(cx, ui.Button{
 				Text: "清除已保存的 token", TestID: "clearToken", OnPress: p.Token.OnClear,
 			})

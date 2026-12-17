@@ -15,18 +15,37 @@ type FeedRow struct {
 	Title string
 }
 
+type TokenTone int
+
+const (
+	TokenToneNeutral TokenTone = iota
+	TokenToneAccent
+	TokenToneDanger
+)
+
+type TokenView struct {
+	StatusText         string
+	RailStatus         string
+	PillLabel          string
+	PillTone           TokenTone
+	Placeholder        string
+	PlaceholderCompact string
+	CanClear           bool
+	ShieldAccent       bool
+}
+
 type TokenProps struct {
-	Draft     func() string
-	SetDraft  func(string)
-	State     func() string
-	StateText func() string
-	Saved     func() bool
-	OnSave    func()
-	OnClear   func()
+	Draft    func() string
+	SetDraft func(string)
+	View     func() TokenView
+	OnSave   func()
+	OnClear  func()
 }
 
 type TelegramProps struct {
 	StateText        func() string
+	Title            func() string
+	RailStatus       func() string
 	ShowLoginForm    func() bool
 	CredsSaved       func() bool
 	EditingCreds     func() bool
@@ -90,6 +109,7 @@ type Props struct {
 }
 
 const (
+	PaneOverview = "overview"
 	PaneRaindrop = "raindrop"
 	PaneTelegram = "telegram"
 	PaneRSS      = "rss"
@@ -144,13 +164,20 @@ func Dialog(cx *core.Scope, p Props) core.Node {
 	}
 }
 
+func resolvePane(pane string, compact bool) string {
+	if pane == "" || pane == PaneOverview {
+		if compact {
+			return PaneOverview
+		}
+		return PaneRaindrop
+	}
+	return pane
+}
+
 func desktopShell(cx *core.Scope, p Props) core.Node {
 	pg := page{cx: cx, p: p}
 	pane := func() string {
-		if v := p.Pane(); v != "" {
-			return v
-		}
-		return PaneRaindrop
+		return resolvePane(p.Pane(), false)
 	}
 	refs := map[string]*core.Ref{
 		PaneRaindrop: {},
@@ -266,14 +293,7 @@ func rail(cx *core.Scope, pg page, refs map[string]*core.Ref) core.Node {
 
 func railItem(cx *core.Scope, pg page, refs map[string]*core.Ref, tile core.Node, key, title string, sub func() string) core.Node {
 	active := func() bool {
-		if pg.compact {
-			return pg.p.Pane() == key
-		}
-		v := pg.p.Pane()
-		if v == "" {
-			v = PaneRaindrop
-		}
-		return v == key
+		return resolvePane(pg.p.Pane(), pg.compact) == key
 	}
 	subText := pg.textf(sub, 11.5, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
 	subText.MaxLines = 1
@@ -348,9 +368,9 @@ func mobileShell(cx *core.Scope, p Props) core.Node {
 		},
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				switch p.Pane() {
+				switch pane := resolvePane(p.Pane(), true); pane {
 				case PaneRaindrop, PaneTelegram, PaneRSS, PaneUpdate:
-					return mobileDetail(cx, pg, p.Pane())
+					return mobileDetail(cx, pg, pane)
 				default:
 					return mobileOverview(cx, pg)
 				}
@@ -447,7 +467,7 @@ func mobileDetail(cx *core.Scope, pg page, pane string) core.Node {
 	}
 	return col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
 		row(core.Style{AlignItems: core.AlignCenter, Gap: 4, Padding: core.Edges{Top: 8, Right: 12, Bottom: 8, Left: 4}},
-			pg.iconButton(ui.IconButton{Icon: lucide.ArrowLeft, Label: "返回设置", TestID: "settingsBack", OnPress: func() { pg.p.SetPane("") }}),
+			pg.iconButton(ui.IconButton{Icon: lucide.ArrowLeft, Label: "返回设置", TestID: "settingsBack", OnPress: func() { pg.p.SetPane(PaneOverview) }}),
 			pg.text(title, 20, core.FontWeightBold, ui.ColorsOf(cx).Text),
 			spacer(),
 			mobileCloseButton(pg),

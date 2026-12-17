@@ -22,13 +22,6 @@ const (
 	mobileControlRadius  core.Points = 12
 )
 
-const (
-	tokenStateSaved       = "saved"
-	tokenStateEnv         = "env"
-	tokenStateUnavailable = "unavailable"
-	tokenStateError       = "error"
-)
-
 type page struct {
 	cx      *core.Scope
 	p       Props
@@ -304,38 +297,9 @@ func feedInitial(title, rawURL string) func() string {
 }
 
 func tokenStatePill(cx *core.Scope, pg page) core.Node {
-	dirty := func() bool { return strings.TrimSpace(pg.p.Token.Draft()) != "" }
-	accent := func() bool {
-		if dirty() {
-			return false
-		}
-		st := pg.p.Token.State()
-		return st == tokenStateSaved || st == tokenStateEnv
-	}
-	danger := func() bool {
-		if dirty() {
-			return false
-		}
-		st := pg.p.Token.State()
-		return st == tokenStateError || st == tokenStateUnavailable
-	}
-	label := func() string {
-		if dirty() {
-			return "待保存"
-		}
-		switch pg.p.Token.State() {
-		case tokenStateSaved:
-			return "已保存"
-		case tokenStateEnv:
-			return "环境变量生效中"
-		case tokenStateUnavailable:
-			return "无安全存储"
-		case tokenStateError:
-			return "读取失败"
-		default:
-			return "未保存"
-		}
-	}
+	accent := func() bool { return pg.p.Token.View().PillTone == TokenToneAccent }
+	danger := func() bool { return pg.p.Token.View().PillTone == TokenToneDanger }
+	label := func() string { return pg.p.Token.View().PillLabel }
 	return core.View{
 		StyleFunc: func() core.Style {
 			c := ui.ColorsOf(cx)
@@ -370,46 +334,15 @@ func tokenStatePill(cx *core.Scope, pg page) core.Node {
 }
 
 func tokenRailStatus(pg page) string {
-	switch pg.p.Token.State() {
-	case tokenStateSaved:
-		return "token 已保存"
-	case tokenStateEnv:
-		return "环境变量生效中"
-	case tokenStateUnavailable:
-		return "无安全存储"
-	case tokenStateError:
-		return "钥匙串读取失败"
-	default:
-		return "未配置"
-	}
+	return pg.p.Token.View().RailStatus
 }
 
 func telegramRailStatus(pg page) string {
-	switch {
-	case pg.p.Telegram.WaitingCode():
-		return "等待验证码"
-	case pg.p.Telegram.WaitingPassword():
-		return "等待两步验证"
-	case !pg.p.Telegram.ShowLoginForm():
-		return "已登录"
-	case pg.p.Telegram.SessionSaved():
-		return "已登录"
-	default:
-		return "未登录"
-	}
+	return pg.p.Telegram.RailStatus()
 }
 
 func telegramStateTitle(pg page) string {
-	switch {
-	case pg.p.Telegram.WaitingCode():
-		return "等待验证码"
-	case pg.p.Telegram.WaitingPassword():
-		return "等待两步验证"
-	case pg.p.Telegram.SessionSaved():
-		return "已登录"
-	default:
-		return "未连接"
-	}
+	return pg.p.Telegram.Title()
 }
 
 func rssCountText(pg page) string {
