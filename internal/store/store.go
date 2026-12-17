@@ -174,8 +174,9 @@ func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullTe
 	return true
 }
 
-// DeleteRSSFeed removes every RSS item belonging to feedURL, including items
-// stored before FeedURL was recorded when their Container matches container.
+// DeleteRSSFeed removes every unstarred RSS item belonging to feedURL,
+// including items stored before FeedURL was recorded when their Container
+// matches container. Starred items stay in the collection.
 func (s *Store) DeleteRSSFeed(feedURL, container string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,7 +185,7 @@ func (s *Store) DeleteRSSFeed(feedURL, container string) int {
 	kept := s.items[:0]
 	removed := 0
 	for _, it := range s.items {
-		if rssItemBelongsToFeed(it, feedURL, container) {
+		if !it.Starred && rssItemBelongsToFeed(it, feedURL, container) {
 			removed++
 			continue
 		}
