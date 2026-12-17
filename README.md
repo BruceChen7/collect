@@ -1,6 +1,6 @@
 # Collect · 统一收藏箱
 
-本地优先的统一收藏客户端：把 **Telegram Saved Messages、Raindrop 收藏、RSS 订阅、YouTube 收藏** 收进一个列表，点开直接读、可跳原文、可星标、可删除。无后端、无账号体系，数据只存本机。v1 不含 X（Twitter 官方 API 路线已调研；新来源按现有来源包结构与注册点接入）。
+本地优先的统一收藏客户端：把 **Telegram Saved Messages、Raindrop 收藏、RSS 订阅、YouTube 收藏** 收进一个列表，点开可读/查看、可跳原文、可星标、可删除。无后端、无账号体系，数据只存本机。X（Twitter）收藏不在范围（Telegram Saved 里保存的 X 链接仍会抓取公开预览）。
 
 技术栈：[NSGo](https://github.com/nsgo-dev/nsgo)（Go 后端、signals/memos、flexbox，各平台原生绘制），同一套 Go 代码出 macOS 与 Android 两端。依赖由 mise 管理（见 `mise.toml`：Go 1.27.5 + nsgo 0.6.0）。
 
@@ -17,23 +17,25 @@ mise exec -- nsgo build -target macos_arm64,android_arm64
 
 不装 mise 时可用 `go tool nsgo <命令>`（go.mod 的 `tool` 行已锁定同一版本）。
 
-首次启动无数据时写入演示条目；连接来源后通过侧栏「同步」按钮拉真实数据：
+首次启动无数据时写入演示条目；连接来源后通过「设置」与侧栏「同步」按钮拉真实数据（RSS 启动自动轮询一次，Telegram/YouTube 连接后自动补一次）：
 
 - **Raindrop**：在「设置」里填 Test token（app.raindrop.io → Settings → Integrations），保存后进系统钥匙串（`cx.Secrets()`），重启仍可读；启动环境变量 `RAINDROP_TOKEN` 仍可作开发覆盖（优先于钥匙串）。点「同步 Raindrop」全量增量拉取（50 条/页，本地合并去重，保留本地星标/已读状态）。
 - **RSS**：首次启动把默认订阅（Hacker News、NSGo Releases，`internal/app/sync.go` 的 `defaultFeeds`）播种进 `settings.json` 的 `feeds`（`feeds_seeded` 标记只播种一次，之后以该列表为准）；在「设置」里管理订阅：添加（URL + 可选标题）、删除（清理该订阅已入库的未星标文章，已星标保留）、OPML 导入（桌面选文件、移动端临时副本）、OPML 导出（`internal/sources/rss` 的 `BuildOPML`/`ParseOPML`）。打开 App 自动轮询一次，侧栏「同步 RSS（本地轮询）」随时手动同步；条件请求校验器（ETag/Last-Modified）按 URL 持久化在 `settings.json`，重启后第二次同步走 304 不重复入库。仅提供摘要或元信息的条目会在入库后后台抓取原文并抽取全文（启动/同步时补齐已有条目，失败保留摘要）；正文以清洗后的 HTML 通过 WebView 富文本渲染（保留图片、链接、表格与静态公式，文本模式兜底）；设置里可开定时轮询（分钟，0=关闭）。
 - **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码）。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情（原图按需，缓存到 DataDir 的 `media/`，本地已有缓存会自动复用）；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
-- **YouTube**：官方 YouTube Data API v3 + Google OAuth「桌面应用」客户端（Authorization Code + PKCE，本机 `127.0.0.1` 回环回调 + 系统浏览器，只读 `youtube.readonly`）。默认走内置客户端：发布构建用环境变量 `COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`（或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`）经 `-ldflags "-X collect/internal/app.builtinYouTubeClientID=… -X collect/internal/app.builtinYouTubeClientSecret=…"` 注入（`make release` 自动透传，缺失即失败；本地开发也可直接用同名环境变量）；设置里折叠的「高级：使用自己的 OAuth 客户端」可填自己的 Google Cloud 客户端覆盖。在「设置 → YouTube」点「连接 YouTube」在浏览器授权，首次会看到「Google 未验证此应用」提示，点「高级 → 继续」即可；refresh token 存钥匙串（`cx.Secrets()`），access token 只在内存。只同步「点赞视频」与勾选的自建播放列表（稍后观看 Watch Later 不在官方 API 开放范围，无法同步）：连接后自动补一次，之后启动 App 自动补一次、侧栏「同步 YouTube」随时手动同步；条目以 `videoId` 去重，保留所在列表标签，详情页展示视频封面并跳 YouTube 打开。授权过期/撤销（`invalid_grant`）时提示重新连接，已入库条目保留；断开连接只清凭据、保留条目。
+- **YouTube**：官方 YouTube Data API v3 + Google OAuth「桌面应用」客户端（Authorization Code + PKCE，本机 `127.0.0.1` 随机端口回环回调 + 系统浏览器，只读 `youtube.readonly`；不用内嵌 WebView）。默认走内置客户端：发布构建用环境变量 `COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`（或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`）经 `-ldflags "-X collect/internal/app.builtinYouTubeClientID=… -X collect/internal/app.builtinYouTubeClientSecret=…"` 注入（`make release` 自动透传，缺失即失败；本地开发也可直接用同名环境变量）。未注入内置客户端的包（如 `nsgo build` / `make package`）也可以直接用：设置页会自动展开「使用自己的 OAuth 客户端」表单，填自己的 Google Cloud「桌面应用」客户端即可（**必须是「桌面应用」类型**，Web 应用类型不支持随机端口回环）；已注入内置客户端时该表单收在「高级：使用自己的 OAuth 客户端」折叠区，可填自己的 client 覆盖内置的。在「设置 → YouTube」点「连接 YouTube」在浏览器授权，首次会看到「Google 未验证此应用」提示，点「高级 → 继续」即可；refresh token 存钥匙串（`cx.Secrets()`），access token 只在内存。只同步「点赞视频」与勾选的自建播放列表（稍后观看 Watch Later 不在官方 API 开放范围，无法同步）：连接后自动补一次，之后启动 App 自动补一次、侧栏「同步 YouTube」随时手动同步（刷新全部/下拉刷新也包含已连接的 YouTube）；条目以 `videoId` 去重，保留所在列表标签，详情页以 16:9 大封面展示、点封面或「打开原文」跳 YouTube。授权过期/撤销（`invalid_grant`）时提示重新连接，已入库条目保留；断开连接只清凭据、保留条目。
 
 ## 在线升级
 
 更新走 NSGo 内置 `updater` 的 direct 通道：macOS 由 Sparkle 检查、验签、安装并重启（默认应用菜单带 `Check for Updates…`）；Android 由 NSGo 下载、校验 SHA-256 与 Ed25519 签名后交给系统安装器确认。`nsgo.yaml` 配置了 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥、`automatic: true`、`interval: 24h`），feed 默认是 `https://github.com/BruceChen7/collect/releases/latest/download/`；GitHub 访问不稳定时可把 `updates.feed` 切到同结构的 HTTPS 镜像，无需改 app。私钥只存本地 gitignored `.pi/secrets/nsgo-updates-key` 或环境变量 `NSGO_UPDATES_KEY`，不提交到仓库。设置页「更新」分区展示当前版本、检查更新、自动检查开关、可用版本说明与下载/安装状态；开发版本或分发渠道安装只展示原因，不发起更新。
 
-发布流程：更新 `nsgo.yaml` 的 `version`（严格递增），在 `docs/releases/vX.Y.Z.md` 写版本说明；合入 master 后在 master 上执行 `make release`。该目标读取 `nsgo.yaml` 的版本与 `docs/releases/vX.Y.Z.md`，用本地 `.pi/secrets/`（或环境变量）的 `NSGO_UPDATES_KEY` 与 Android release keystore/alias/密码签名构建 `android_arm64`，调用 `scripts/verify-release.sh` 校验 appcast 与安装包（版本、长度、SHA-256、Ed25519 签名），创建并推送 tag `vX.Y.Z`，再创建非 prerelease 的 GitHub Release 上传 `dist/releases/*.*`。默认不构建 macOS 包；需要 macOS 在线升级时用 `make release RELEASE_TARGET=macos_arm64,android_arm64`（本机 ad-hoc 签名，无 Apple 公证），否则 `releases/latest/download/appcast-macos_arm64.xml` 返回 404。本地凭据默认放 gitignored `.pi/secrets/`（0600）：`nsgo-updates-key`、`android-release.p12`、`android-key-alias.txt`、`android-keystore-password.txt`、`android-key-password.txt`、`youtube-client-id.txt`、`youtube-client-secret.txt`，可用 `SECRETS_DIR` 或对应环境变量覆盖。不再使用 GitHub Actions/CI。
+发布流程：更新 `nsgo.yaml` 的 `version`（严格递增），在 `docs/releases/vX.Y.Z.md` 写版本说明；合入 master 后在 master 上执行 `make release`。该目标读取 `nsgo.yaml` 的版本与 `docs/releases/vX.Y.Z.md`，用本地 `.pi/secrets/`（或环境变量）的 `NSGO_UPDATES_KEY`、Android release keystore/alias/密码，以及内置 YouTube OAuth 客户端（`COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`，或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`，缺失直接失败），签名构建 `android_arm64` 并注入内置 client，调用 `scripts/verify-release.sh` 校验 appcast 与安装包（版本、长度、SHA-256、Ed25519 签名），创建并推送 tag `vX.Y.Z`，再创建非 prerelease 的 GitHub Release 上传 `dist/releases/*.*`。默认不构建 macOS 包；需要 macOS 在线升级时用 `make release RELEASE_TARGET=macos_arm64,android_arm64`（本机 ad-hoc 签名，无 Apple 公证），否则 `releases/latest/download/appcast-macos_arm64.xml` 返回 404。本地凭据默认放 gitignored `.pi/secrets/`（0600）：`nsgo-updates-key`、`android-release.p12`、`android-key-alias.txt`、`android-keystore-password.txt`、`android-key-password.txt`、`youtube-client-id.txt`、`youtube-client-secret.txt`，可用 `SECRETS_DIR` 或对应环境变量覆盖。不依赖 GitHub Actions/CI（发布全部本地执行）。
 
-本地验证构建（需要 `NSGO_UPDATES_KEY` 环境变量）：
+本地验证构建（需要 `NSGO_UPDATES_KEY` 与内置 YouTube OAuth 客户端环境变量）：
 
 ```sh
-NSGO_UPDATES_KEY=... mise exec -- nsgo build -target macos_arm64,android_arm64 -release-notes docs/releases/vX.Y.Z.md
+NSGO_UPDATES_KEY=... COLLECT_YOUTUBE_CLIENT_ID=... COLLECT_YOUTUBE_CLIENT_SECRET=... \
+  mise exec -- nsgo build -target macos_arm64,android_arm64 -release-notes docs/releases/vX.Y.Z.md \
+  -ldflags "-X collect/internal/app.builtinYouTubeClientID=$COLLECT_YOUTUBE_CLIENT_ID -X collect/internal/app.builtinYouTubeClientSecret=$COLLECT_YOUTUBE_CLIENT_SECRET"
 mise exec -- scripts/verify-release.sh X.Y.Z
 ```
 
@@ -43,19 +45,19 @@ mise exec -- scripts/verify-release.sh X.Y.Z
 
 发布相关：`make release`（Makefile）负责本地签名构建、校验与发布 GitHub Release；`scripts/verify-release.sh`（`scripts/verifyrelease/`）离线校验 appcast 版本、长度、SHA-256 与 Ed25519 签名；`docs/releases/vX.Y.Z.md` 作为版本说明进入 appcast。
 
-设计依据：原型 `.pi/html`（scratch 区，借鉴 Folo / NetNewsWire / Capy Reader / Miniflux·Omnivore / NSGo Gallery 版式）、NSH/NSGo 设计规范（token、状态可见、桌面键盘优先、移动触控优先）。动效口径见 `DESIGN.md`。
+设计依据：产品原型 `.pi/prototype/2026-12-16-unified-collector-prototype.html`（本地存档，不入库；评审用原型落在 `.pi/html/<repo>/`，同样不入库；借鉴 Folo / NetNewsWire / Capy Reader / Miniflux·Omnivore / NSGo Gallery 版式）、NSGo 设计规范（token、状态可见、桌面键盘优先、移动触控优先）。动效口径见 `DESIGN.md`。
 
 ## 已知边界（v1）
 
 - Telegram 直连为「补齐」模式（gotd）：登录后打开 App 自动补一次、点同步增量补齐，非后台实时推送；仅支持手机验证码 + 两步密码登录（QR 登录未做）；媒体缩略图自动下载内联预览，原图按需；
 - RSS 全文抽取只对仅提供摘要/元信息的条目在后台补抓（启动/同步时逐批补齐，失败保留摘要）；WebView 富文本正文保留静态 HTML、图片、链接与表格，依赖运行时脚本的 MathJax/KaTeX 或原站交互仍需打开原文；定时轮询默认关闭，在设置里填分钟数开启，后台仍受系统电池策略限制；
 - 多设备同步未做（每台设备各自从来源拉取，本地状态不同步）；
-- Raindrop token 默认走设置页存 `cx.Secrets()`（系统钥匙串），环境变量 `RAINDROP_TOKEN` 仅作开发覆盖；平台无安全存储时（web、无 Secret Service 的 Linux）会回落到环境变量并在设置页明示；
-- YouTube 只同步「点赞视频」与自选的自建播放列表（稍后观看 / 观看历史官方 API 不提供，不做 cookie 抓取）；不做 Google 应用验证（内置客户端首次授权需点过「未验证应用」警告，OAuth 同意屏幕应设为「生产」避免测试态 7 天过期）；内置客户端的 API 配额为应用级共享（10k units/天），个人使用足够；
-- X 收藏不在 v1。
+- Raindrop token 默认走设置页存 `cx.Secrets()`（系统钥匙串），环境变量 `RAINDROP_TOKEN` 仅作开发覆盖；平台无安全存储时会在设置页明示；
+- YouTube 只同步「点赞视频」与自选的自建播放列表（稍后观看 / 观看历史官方 API 不提供，不做 cookie 抓取）；不做 Google 应用验证（未验证客户端首次授权需点过「未验证应用」警告；OAuth 同意屏幕需发布为「生产」，测试态 refresh token 7 天过期）；内置客户端配额为应用级共享（10k units/天），个人使用足够；未注入内置客户端的包需使用者在设置里自填「桌面应用」OAuth 客户端；
+- X 收藏不在范围（Telegram Saved 里的 X 链接仍会抓取公开预览）。
 
 ## 测试说明
 
 - `internal/sources/{raindrop,rss,telegram,x,youtube}`：Raindrop 分页（httptest）、RSS/Atom 解析、304 条件请求、OPML、全文抽取、Telegram 富文本导入/消息映射/会话加密、X 预览解析与兜底、YouTube OAuth PKCE/换票/刷新（httptest）、播放列表分页与条目映射去重；
 - `internal/store`：合并保留本地状态、排序、文件往返；
-- `internal/app` 界面集成测试：桌面端列表选择 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理、YouTube 设置四态/连接取消/断开/手动同步/授权过期；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`。
+- `internal/app` 界面集成测试：桌面端列表选择 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理、YouTube 设置四态/自定义 client 保存清除/浏览器授权回调（state 校验、error、完整授权与勾选持久化）/同步 busy/断开与过期后条目保留；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`。
