@@ -4,6 +4,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 
@@ -29,8 +30,6 @@ func (a *app) countWhere(pred func(model.Item) bool) int {
 func (a *app) sidebarProps() sidebarui.Props {
 	return sidebarui.Props{
 		CountWhere:       a.countWhere,
-		Filter:           func() string { return a.filter.Get() },
-		SetFilter:        func(v string) { a.filter.Set(v) },
 		Chip:             func() string { return a.chip.Get() },
 		SetChip:          func(v string) { a.chip.Set(v) },
 		Query:            func() string { return a.query.Get() },
@@ -51,8 +50,6 @@ func (a *app) sidebarProps() sidebarui.Props {
 
 func (a *app) listProps() listui.Props {
 	return listui.Props{
-		Filter:      func() string { return a.filter.Get() },
-		SetFilter:   func(v string) { a.filter.Set(v) },
 		Chip:        func() string { return a.chip.Get() },
 		SetChip:     func(v string) { a.chip.Set(v) },
 		Query:       func() string { return a.query.Get() },
@@ -63,11 +60,7 @@ func (a *app) listProps() listui.Props {
 		SelectedKey: func() string { return a.sel.Get() },
 		SelectKey:   a.selectKey,
 		Status:      func() string { return a.status.Get() },
-		UnreadCount: func(source string) int {
-			return a.countWhere(func(it model.Item) bool {
-				return it.Unread && !it.Archived() && (source == "" || string(it.Source) == source)
-			})
-		},
+		UpdatedAt:   func() time.Time { return latestSyncedAt(a.items.Get()) },
 		BusyAll: func() bool {
 			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get()
 		},

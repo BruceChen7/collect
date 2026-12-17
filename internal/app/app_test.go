@@ -73,21 +73,25 @@ func openSettingsPane(t *testing.T, app *nsgotest.App, pane string) {
 	}
 }
 
-func TestDesktopFilterAndStar(t *testing.T) {
+func TestDesktopListSelectAndStar(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
+	if app.Exists("id:sourceTabs") {
+		t.Fatal("desktop list should not show source filter tabs")
+	}
+	if app.Exists("text:来源（点按筛选）") {
+		t.Fatal("sidebar source filters should be removed")
+	}
+	if got := app.Find("id:desktopUpdatedAt").Text; got != "更新于 09:30" {
+		t.Fatalf("desktop updated pill = %q, want 更新于 09:30", got)
+	}
 
-	// Source filter: only Raindrop rows remain.
-	app.Press("id:sourceTabs >> text:Raindrop")
-	waitText(t, app, "Designing Interfaces That Feel Native")
-	app.WaitUntil(3*time.Second, func() bool {
-		return !app.Exists("text:在京都拍的清晨照片")
-	})
+	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:gh-trending-20261216") })
 
-	// Star the selected item from the detail toolbar.
 	app.Press("id:starToggle")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已星标") })
 }
@@ -666,8 +670,7 @@ func TestOriginalLinkCardOpensURL(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:sourceTabs >> text:Raindrop")
-	app.Key("j")
+	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
 
 	app.Press("id:originalLinkCard")
@@ -687,9 +690,7 @@ func TestCopyLinkWritesClipboard(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:sourceTabs >> text:Raindrop")
-	waitText(t, app, "Designing Interfaces That Feel Native")
-	app.Key("j")
+	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
 
 	app.Press("role:button 复制链接")
@@ -727,8 +728,7 @@ func TestDetailShowsRaindropCoverImage(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:sourceTabs >> text:Raindrop")
-	app.Key("j")
+	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 }
@@ -739,8 +739,7 @@ func TestScreenshotDetailCover(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "统一收藏箱")
-	app.Press("id:sourceTabs >> text:Raindrop")
-	app.Key("j")
+	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
 	app.Settle()
 	app.Screenshot("desktop-detail-cover")
@@ -977,34 +976,26 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 	waitText(t, app, "收件箱")
 }
 
-func TestMobileHeaderDoesNotRepeatSourceTabs(t *testing.T) {
+func TestMobileHeaderShowsUpdatedTimeWithoutSourceTabs(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
 	if got := app.Find("id:mobileListTitle").Text; got != "收件箱" {
 		t.Fatalf("mobile title = %q, want 收件箱", got)
 	}
-	if got := app.Find("id:mobileListSubtitle").Text; got != "本地同步" {
-		t.Fatalf("mobile subtitle = %q, want 本地同步", got)
+	if app.Exists("id:mobileListSubtitle") {
+		t.Fatal("mobile subtitle should be removed")
 	}
-	for _, want := range []string{"全部来源 4", "Telegram 2", "Raindrop 1", "RSS 1"} {
-		if !app.Exists("id:mobileSourceTabs >> text:" + want) {
-			t.Fatalf("source tabs missing unread count %q", want)
-		}
+	if app.Exists("id:mobileSourceTabs") {
+		t.Fatal("mobile source tabs should be removed")
 	}
 	if app.Exists("id:chipTabs") {
 		t.Fatal("mobile should not repeat status filters above the list")
 	}
-	app.Press("id:mobileSourceTabs >> text:Telegram")
-	app.Settle()
-	if got := app.Find("id:mobileListTitle").Text; got != "收件箱" {
-		t.Fatalf("mobile title after source filter = %q, want 收件箱", got)
-	}
-	if got := app.Find("id:mobileListSubtitle").Text; got != "本地同步" {
-		t.Fatalf("mobile subtitle after source filter = %q", got)
+	if got := app.Find("id:mobileUpdatedAt").Text; got != "更新于 09:30" {
+		t.Fatalf("mobile updated pill = %q, want 更新于 09:30", got)
 	}
 	app.Press("text:全部条目")
 	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:mobileListTitle").Text == "全部条目" })
-	app.Press("id:mobileSourceTabs >> text:全部来源")
 	app.Press("text:星标")
 	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:mobileListTitle").Text == "星标" })
 	waitText(t, app, "Designing Interfaces That Feel Native")
@@ -2768,14 +2759,13 @@ func TestCachedTelegramThumbRecoveredOnStartup(t *testing.T) {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:rowThumb-telegram-9352") })
 	want := filepath.Join(dataDir, "media", "telegram-9352.jpg")
 	if got := storedMediaLocalPath(dataDir, "9352"); got != want {
 		t.Fatalf("reconciled LocalPath = %q, want %q", got, want)
 	}
 }
 
-func TestTelegramThumbPrefetchFillsList(t *testing.T) {
+func TestTelegramThumbPrefetchFillsStore(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 3, 3}
 	var mu sync.Mutex
 	var requested []int
@@ -2819,11 +2809,6 @@ func TestTelegramThumbPrefetchFillsList(t *testing.T) {
 		return storedMediaLocalPath(dataDir, "401") != "" &&
 			storedMediaLocalPath(dataDir, "402") != "" &&
 			storedMediaLocalPath(dataDir, "403") != ""
-	})
-	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("id:rowThumb-telegram-401") &&
-			app.Exists("id:rowThumb-telegram-402") &&
-			app.Exists("id:rowThumb-telegram-403")
 	})
 	mu.Lock()
 	got := append([]int(nil), requested...)
@@ -2888,7 +2873,6 @@ func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 	)
 	waitText(t, app, "Ding (@dingyi)")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:rowThumb-telegram-10020") })
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:OpenKodo 速度还可以，比 OpenCode Go 便宜一半。")
 	})

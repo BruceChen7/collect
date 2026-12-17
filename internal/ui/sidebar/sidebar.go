@@ -13,8 +13,6 @@ import (
 
 type Props struct {
 	CountWhere       func(func(model.Item) bool) int
-	Filter           func() string
-	SetFilter        func(string)
 	Chip             func() string
 	SetChip          func(string)
 	Query            func() string
@@ -67,12 +65,6 @@ func View(cx *core.Scope, p Props) core.Node {
 				},
 				func() bool { return p.Chip() == "archived" },
 				func() { p.SetChip("archived") }),
-
-			core.View{Style: core.Style{Height: core.Pt(12)}},
-			kit.Txt(cx, "来源（点按筛选）", 11, core.FontWeightSemibold, colors.Faint),
-			sourceRow(cx, p, model.SourceTelegram),
-			sourceRow(cx, p, model.SourceRaindrop),
-			sourceRow(cx, p, model.SourceRSS),
 
 			core.View{Style: kit.FillStyle},
 			kit.Txt(cx, "同步", 11, core.FontWeightSemibold, colors.Faint),
@@ -140,48 +132,6 @@ func navRow(cx *core.Scope, p Props, icon func() *core.SVG, label func() string,
 					return core.Style{FontSize: 13.5, FontWeight: weight, Color: cx.Palette().Text}
 				},
 			},
-		},
-	}
-}
-
-func sourceRow(cx *core.Scope, p Props, s model.Source) core.Node {
-	colors := ui.ColorsOf(cx)
-	src := s
-	return core.View{
-		OnPress: func(core.PressEvent) {
-			if p.Filter() == string(src) {
-				p.SetFilter("")
-			} else {
-				p.SetFilter(string(src))
-			}
-		},
-		StyleFunc: func() core.Style {
-			st := core.Style{
-				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
-				Padding: core.Symmetric(5, 8), CornerRadius: 8,
-			}
-			if p.Filter() == string(src) {
-				st.Background = cx.Palette().Selection
-			}
-			return st
-		},
-		Children: []core.Node{
-			kit.SourceTile(cx, src, 20),
-			core.Text{
-				ContentFunc: func() string { return src.Label() },
-				StyleFunc: func() core.Style {
-					weight := core.FontWeightNormal
-					if p.Filter() == string(src) {
-						weight = core.FontWeightSemibold
-					}
-					return core.Style{FontSize: 13.5, FontWeight: weight, Color: cx.Palette().Text}
-				},
-			},
-			core.View{Style: core.Style{FlexGrow: 1}},
-			kit.Txtf(cx, func() string {
-				n := p.CountWhere(func(it model.Item) bool { return it.Source == src && !it.Archived() })
-				return fmt.Sprintf("%d 条", n)
-			}, 11.5, core.FontWeightNormal, colors.Muted),
 		},
 	}
 }

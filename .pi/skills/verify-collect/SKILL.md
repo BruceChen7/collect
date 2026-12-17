@@ -47,7 +47,7 @@ Preflight machine/tooling checks without a run directory:
 "$VERIFY_SKILL/scripts/doctor.py"
 ```
 
-For a run, `doctor.py` checks that the recorded `nsgo dev` pid is alive, the project copy and automation session file exist, the session URL/port/pid match `session.json`, automation `status` says `app: true`, `building: false`, `target: native`, the `collect` window exists at 1240×800, the ready screen and `id:search`/`id=sourceTabs` appear, and the run's data directory exists. If any check fails, clean up and launch a new run instead of driving a broken instance.
+For a run, `doctor.py` checks that the recorded `nsgo dev` pid is alive, the project copy and automation session file exist, the session URL/port/pid match `session.json`, automation `status` says `app: true`, `building: false`, `target: native`, the `collect` window exists at 1240×800, the ready screen and `id:search`/`id=chipTabs` appear, and the run's data directory exists. If any check fails, clean up and launch a new run instead of driving a broken instance.
 
 ## Drive
 

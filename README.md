@@ -56,4 +56,4 @@ mise exec -- scripts/verify-release.sh X.Y.Z
 
 - `internal/sources/{raindrop,rss,telegram,x}`：Raindrop 分页（httptest）、RSS/Atom 解析、304 条件请求、OPML、全文抽取、Telegram 富文本导入/消息映射/会话加密、X 预览解析与兜底；
 - `internal/store`：合并保留本地状态、排序、文件往返；
-- `internal/app` 界面集成测试：桌面端来源筛选 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`。
+- `internal/app` 界面集成测试：桌面端列表选择 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`。

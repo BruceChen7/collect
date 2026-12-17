@@ -160,25 +160,27 @@ func DomainInitial(domain string) string {
 	return "?"
 }
 
-func RowThumbAvailable(it model.Item) bool {
-	if len(it.Media) == 0 {
-		return false
-	}
-	m := it.Media[0]
-	if m.LocalPath != "" {
-		return true
-	}
-	if it.Source != model.SourceTelegram {
-		return false
-	}
-	return strings.HasPrefix(m.URL, "http://") || strings.HasPrefix(m.URL, "https://")
-}
-
-func DomainLabel(it model.Item) string {
+func RowMeta(it model.Item) string {
 	if d := it.Domain(); d != "" {
 		return d
 	}
-	return it.Container
+	if len(it.Media) > 0 {
+		m := it.Media[0]
+		label := KindLabel(it.Kind)
+		switch {
+		case strings.EqualFold(m.MIME, "application/pdf"):
+			label = "PDF"
+		case strings.HasPrefix(m.MIME, "video/"):
+			label = "视频"
+		case strings.HasPrefix(m.MIME, "image/"):
+			label = "图片"
+		}
+		if m.Width > 0 && m.Height > 0 {
+			return fmt.Sprintf("%s · %d×%d", label, m.Width, m.Height)
+		}
+		return label
+	}
+	return KindLabel(it.Kind)
 }
 
 func InlinePreview(it model.Item) (src string, video bool, ok bool) {

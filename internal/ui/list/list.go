@@ -1,7 +1,7 @@
 package list
 
 import (
-	"fmt"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -13,8 +13,6 @@ import (
 )
 
 type Props struct {
-	Filter      func() string
-	SetFilter   func(string)
 	Chip        func() string
 	SetChip     func(string)
 	Query       func() string
@@ -25,37 +23,11 @@ type Props struct {
 	SelectedKey func() string
 	SelectKey   func(string)
 	Status      func() string
-	UnreadCount func(source string) int
+	UpdatedAt   func() time.Time
 	BusyAll     func() bool
 	OnSyncAll   func()
 	OnSettings  func()
 	CloseDetail func()
-}
-
-func sourceTabs(cx *core.Scope, p Props, testID string) core.Node {
-	tab := func(value, label string) ui.Option[string] {
-		return ui.Option[string]{
-			Value: value,
-			LabelFunc: func() string {
-				return fmt.Sprintf("%s %d", label, p.UnreadCount(value))
-			},
-		}
-	}
-	return ui.Tabs[string]{
-		Equal:    true,
-		Size:     ui.SizeSmall,
-		TabStyle: core.Style{Height: core.Pt(32)},
-		Label:    "按来源过滤",
-		TestID:   testID,
-		Options: []ui.Option[string]{
-			tab("", "全部来源"),
-			tab(string(model.SourceTelegram), "Telegram"),
-			tab(string(model.SourceRaindrop), "Raindrop"),
-			tab(string(model.SourceRSS), "RSS"),
-		},
-		Value:    p.Filter,
-		OnChange: p.SetFilter,
-	}
 }
 
 func chipTabs(cx *core.Scope, p Props) core.Node {
@@ -85,8 +57,10 @@ func Pane(cx *core.Scope, p Props) core.Node {
 		},
 		Children: []core.Node{
 			kit.Col(core.Style{Padding: core.Symmetric(12, 14), Gap: 8},
-				kit.Txt(cx, "收件箱", 17, core.FontWeightSemibold, colors.Text),
-				sourceTabs(cx, p, "sourceTabs"),
+				kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 8},
+					kit.Txt(cx, "收件箱", 17, core.FontWeightSemibold, colors.Text),
+					updatedPill(cx, p, "desktopUpdatedAt"),
+				),
 				chipTabs(cx, p),
 			),
 			itemsList(cx, p),
@@ -106,17 +80,15 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 		},
 		Children: []core.Node{
 			kit.Col(core.Style{Padding: core.Symmetric(10, 16), Gap: 8},
-				kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 8},
-					kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-						mobileHeaderTitle(cx, p.Chip, colors.Text),
-						mobileHeaderSubtitle(cx, colors.Muted),
-					),
+				kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 10},
+					mobileHeaderTitle(cx, p.Chip, colors.Text),
+					updatedPill(cx, p, "mobileUpdatedAt"),
+					core.View{Style: core.Style{FlexGrow: 1}},
 					ui.IconButton{
 						Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
 						OnPress: p.OnSettings,
 					},
 				),
-				sourceTabs(cx, p, "mobileSourceTabs"),
 				kit.SearchInput(cx, p.SearchRef, p.Query, p.SetQuery, p.SetEditing),
 				core.Show{
 					When: func() bool { return p.Status() != "" },
@@ -149,22 +121,41 @@ func mobileHeaderTitle(cx *core.Scope, chip func() string, color func() core.Col
 		default:
 			return "收件箱"
 		}
-	}, 22, core.FontWeightBold, color)
+	}, 27, core.FontWeightBold, color)
 	title.TestID = "mobileListTitle"
 	return title
 }
 
-func mobileHeaderSubtitle(cx *core.Scope, color func() core.Color) core.Text {
-	subtitle := kit.Txt(cx, "本地同步", 12.5, core.FontWeightNormal, color)
-	subtitle.TestID = "mobileListSubtitle"
-	return subtitle
+func UpdatedLabel(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return "更新于 " + t.Local().Format("15:04")
+}
+
+func updatedPill(cx *core.Scope, p Props, testID string) core.Node {
+	return core.Show{
+		When: func() bool { return p.UpdatedAt != nil && UpdatedLabel(p.UpdatedAt()) != "" },
+		Then: func(*core.Scope) core.Node {
+			t := kit.Txtf(cx, func() string { return UpdatedLabel(p.UpdatedAt()) }, 11, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
+			t.TestID = testID
+			return core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Background: cx.Palette().Surface, CornerRadius: 10,
+						Padding: core.Symmetric(3, 8), AlignItems: core.AlignCenter,
+					}
+				},
+				Children: []core.Node{t},
+			}
+		},
+	}
 }
 
 func mobileItemsList(cx *core.Scope, p Props) core.Node {
 	cellStyle := core.Style{
-		Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
-		MinHeight: core.Pt(ui.RowHeight - 8), Padding: core.Symmetric(4, 10),
-		CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0),
+		Direction: core.Row, AlignItems: core.AlignCenter,
+		MinHeight: core.Pt(ui.RowHeight - 8), MinWidth: core.Pt(0),
 	}
 	return core.View{
 		Label: "收藏条目",
@@ -248,11 +239,10 @@ func emptyView(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
 	return kit.Col(core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(32), Gap: 6},
 		kit.Txt(cx, "没有符合条件的条目", 15, core.FontWeightSemibold, colors.Text),
-		kit.Txt(cx, "换个来源、状态，或清除搜索词。", 12.5, core.FontWeightNormal, colors.Muted),
+		kit.Txt(cx, "换个状态，或清除搜索词。", 12.5, core.FontWeightNormal, colors.Muted),
 		core.View{Style: core.Style{Height: core.Pt(8)}},
 		ui.Button{Text: "清除筛选", Variant: ui.ButtonSecondary, OnPress: func() {
 			p.SetQuery("")
-			p.SetFilter("")
 			p.SetChip("unread")
 		}},
 	)
@@ -279,12 +269,14 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 		Style: core.Style{
 			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
 			Width:   core.Pct(100),
-			Padding: core.Symmetric(10, 10), CornerRadius: 10,
+			Padding: core.Symmetric(12, 10), CornerRadius: 10,
 		},
 		StyleFunc: func() core.Style {
 			st := core.Style{
-				Hover:  &core.Style{Background: cx.Palette().SurfaceHover},
-				Active: &core.Style{Background: cx.Palette().SurfacePressed},
+				Hover:       &core.Style{Background: cx.Palette().SurfaceHover},
+				Active:      &core.Style{Background: cx.Palette().SurfacePressed},
+				Borders:     core.Edges{Bottom: 1},
+				BorderColor: cx.Palette().Border,
 			}
 			if p.SelectedKey() == item().Key() {
 				st.Background = cx.Palette().Selection
@@ -292,109 +284,44 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 			return st
 		},
 		Children: []core.Node{
-			// type thumbnail
-			core.View{
-				StyleFunc: func() core.Style {
-					return core.Style{
-						Width: core.Pt(52), Height: core.Pt(52), FlexShrink: core.NoShrink,
-						CornerRadius: 10, Overflow: core.Hidden,
-						Background: uikit.SourceColor(cx, item().Source),
-					}
-				},
-				Children: []core.Node{
-					core.View{
+			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 4},
+				kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignStart},
+					core.Text{
+						ContentFunc: func() string { return item().Title },
+						MaxLines:    2,
 						StyleFunc: func() core.Style {
-							st := core.Style{
-								Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-								AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+							weight := core.FontWeightNormal
+							if item().Unread {
+								weight = core.FontWeightSemibold
 							}
-							if kit.RowThumbAvailable(item()) {
-								st.Visibility = core.VisibilityHidden
+							return core.Style{
+								FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
+								FontSize: 15, LineHeight: 21, FontWeight: weight, Color: cx.Palette().Text,
 							}
-							return st
-						},
-						Children: []core.Node{
-							core.Icon{
-								SVGFunc: func() *core.SVG { return kit.IconForKind(item().Kind)() },
-								Style:   core.Style{Width: core.Pt(22), Height: core.Pt(22), Color: core.RGB(0xFFFFFF)},
-							},
-						},
-					},
-					core.Image{
-						SourceFunc: func() core.ImageSource {
-							it := item()
-							if !kit.RowThumbAvailable(it) {
-								return core.ImageSource{}
-							}
-							src, video, ok := kit.InlinePreview(it)
-							if !ok || video {
-								return core.ImageSource{}
-							}
-							return core.Src(src)
-						},
-						LabelFunc: func() string { return item().Title },
-						TestIDFunc: func() string {
-							it := item()
-							if !kit.RowThumbAvailable(it) {
-								return ""
-							}
-							if _, video, ok := kit.InlinePreview(it); !ok || video {
-								return ""
-							}
-							return "rowThumb-" + string(it.Source) + "-" + it.ExternalID
-						},
-						StyleFunc: func() core.Style {
-							st := core.Style{
-								Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
-								Width: core.Pct(100), Height: core.Pct(100),
-							}
-							it := item()
-							if !kit.RowThumbAvailable(it) {
-								st.Visibility = core.VisibilityHidden
-								return st
-							}
-							if _, video, ok := kit.InlinePreview(it); !ok || video {
-								st.Visibility = core.VisibilityHidden
-							}
-							return st
-						},
-					},
-				},
-			},
-			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-				kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
-					ui.Textf(func() string { return item().Source.Label() }, 11, core.FontWeightSemibold,
-						func() core.Color { return uikit.SourceColor(cx, item().Source) }),
-					kit.Txtf(cx, func() string { return kit.KindLabel(item().Kind) }, 11, core.FontWeightNormal, colors.Faint),
-					core.View{Style: core.Style{FlexGrow: 1}},
-					core.Show{
-						When: func() bool { return item().Unread },
-						Then: func(*core.Scope) core.Node {
-							return core.View{StyleFunc: func() core.Style {
-								return core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, Background: cx.Palette().Accent}
-							}}
 						},
 					},
 					core.Show{
 						When: func() bool { return item().Starred },
 						Then: func(*core.Scope) core.Node {
-							return core.Icon{SVG: kit.FilledStar(), StyleFunc: func() core.Style {
-								return core.Style{Width: core.Pt(13), Height: core.Pt(13), Color: uikit.StarColor(cx)}
+							return core.Icon{
+								SVG: kit.FilledStar(),
+								Style: core.Style{
+									Width: core.Pt(13), Height: core.Pt(13),
+									Margin: core.Edges{Top: 4}, Color: uikit.StarColor(cx),
+								},
+							}
+						},
+					},
+					core.Show{
+						When: func() bool { return item().Unread },
+						Then: func(*core.Scope) core.Node {
+							return core.View{Style: core.Style{
+								Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4,
+								Margin: core.Edges{Top: 7}, Background: cx.Palette().Accent,
 							}}
 						},
 					},
 				),
-				core.Text{
-					ContentFunc: func() string { return item().Title },
-					MaxLines:    2,
-					StyleFunc: func() core.Style {
-						weight := core.FontWeightNormal
-						if item().Unread {
-							weight = core.FontWeightSemibold
-						}
-						return core.Style{FontSize: 13.5, LineHeight: 18, FontWeight: weight, Color: cx.Palette().Text, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
-					},
-				},
 				core.Show{
 					When: func() bool {
 						it := item()
@@ -406,23 +333,32 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 								it := item()
 								return kit.RowExcerpt(it.Title, it.URL, it.Body)
 							},
-							MaxLines: 2,
+							MaxLines: 1,
 							StyleFunc: func() core.Style {
-								return core.Style{FontSize: 12.5, LineHeight: 17, Color: cx.Palette().TextMuted, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
+								return core.Style{
+									FontSize: 13, LineHeight: 18, Color: cx.Palette().TextMuted,
+									FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+								}
 							},
 						}
 					},
 				},
 				kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
 					core.Text{
-						ContentFunc: func() string { return kit.DomainLabel(item()) },
+						ContentFunc: func() string { return kit.RowMeta(item()) },
 						MaxLines:    1,
 						StyleFunc: func() core.Style {
-							return core.Style{FontSize: 11, Color: cx.Palette().TextMuted, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
+							return core.Style{
+								FontSize: 11.5, Color: colors.Muted(),
+								FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+							}
 						},
 					},
+					core.View{StyleFunc: func() core.Style {
+						return core.Style{Width: core.Pt(2), Height: core.Pt(2), CornerRadius: 1, Background: ui.ColorsOf(cx).Faint()}
+					}},
 					core.View{Style: core.Style{FlexGrow: 1}},
-					kit.Txtf(cx, func() string { return kit.FmtWhen(item().SavedAt) }, 11, core.FontWeightNormal, colors.Faint),
+					kit.Txtf(cx, func() string { return kit.FmtWhen(item().SavedAt) }, 11.5, core.FontWeightNormal, colors.Faint),
 				),
 			),
 		},

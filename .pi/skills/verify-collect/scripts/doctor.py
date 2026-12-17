@@ -102,7 +102,7 @@ def main():
     try:
         snap = automation_call(run_dir, "snapshot", timeout=5).get("text", "")
         check("ready screen shows", "统一收藏箱" in snap and "COLLECT" in snap)
-        check("search and source controls show", "id=search" in snap and "id=sourceTabs" in snap)
+        check("search and status controls show", "id=search" in snap and "id=chipTabs" in snap)
     except Exception as exc:
         check("snapshot answers", False, str(exc))
 
