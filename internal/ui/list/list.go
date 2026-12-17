@@ -378,7 +378,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 					core.Show{
 						When: func() bool { return item().Starred },
 						Then: func(*core.Scope) core.Node {
-							return core.Icon{SVG: lucide.Star(), StyleFunc: func() core.Style {
+							return core.Icon{SVG: kit.FilledStar(), StyleFunc: func() core.Style {
 								return core.Style{Width: core.Pt(13), Height: core.Pt(13), Color: uikit.StarColor(cx)}
 							}}
 						},

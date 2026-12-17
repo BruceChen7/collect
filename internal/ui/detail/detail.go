@@ -64,7 +64,12 @@ func View(cx *core.Scope, p Props) core.Node {
 			openOriginal(),
 			core.View{Style: core.Style{FlexGrow: 1}},
 			ui.IconButton{
-				Icon: lucide.Star, LabelFunc: starLabel, TestID: "starToggle",
+				Icon: func() *core.SVG {
+					if it := sel(); it != nil && it.Starred {
+						return kit.FilledStar()
+					}
+					return lucide.Star()
+				}, LabelFunc: starLabel, TestID: "starToggle",
 				Selected: func() bool { it := sel(); return it != nil && it.Starred },
 				Tint: func() core.Color {
 					if it := sel(); it != nil && it.Starred {
@@ -86,12 +91,23 @@ func View(cx *core.Scope, p Props) core.Node {
 			openOriginal(),
 			ui.Button{
 				Variant: ui.ButtonSecondary,
-				Icon:    lucide.Star,
+				Icon: func() *core.SVG {
+					if it := sel(); it != nil && it.Starred {
+						return kit.FilledStar()
+					}
+					return lucide.Star()
+				},
 				TextFunc: func() string {
 					if it := sel(); it != nil && it.Starred {
 						return "已星标"
 					}
 					return "星标"
+				},
+				Tint: func() core.Color {
+					if it := sel(); it != nil && it.Starred {
+						return uikit.StarColor(cx)
+					}
+					return colors.Text()
 				},
 				OnPress:   p.OnToggleStar,
 				TestID:    "starToggle",
