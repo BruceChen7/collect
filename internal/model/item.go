@@ -73,6 +73,7 @@ type Item struct {
 	Media           []Media         `json:"media,omitempty"`
 	Tags            []string        `json:"tags,omitempty"`
 	Container       string          `json:"container,omitempty"` // Raindrop collection, RSS feed name, Telegram Saved
+	FeedURL         string          `json:"feed_url,omitempty"`
 	Starred         bool            `json:"starred"`
 	Unread          bool            `json:"unread"`
 	ArchivedAt      *time.Time      `json:"archived_at,omitempty"`

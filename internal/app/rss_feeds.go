@@ -68,6 +68,13 @@ func (a *app) addFeed() {
 }
 
 func (a *app) deleteFeed(feedURL string) {
+	title := ""
+	for _, f := range a.feedsSig.Get() {
+		if f.URL == feedURL {
+			title = f.Title
+			break
+		}
+	}
 	cx := a.cx
 	go func() {
 		err := a.updateSettings(func(s *settings) {
@@ -84,7 +91,12 @@ func (a *app) deleteFeed(feedURL string) {
 				a.setRSSFeedFeedback("删除订阅失败：" + err.Error())
 				return
 			}
-			if rerr := a.reloadFeedsFromDisk(); rerr != nil {
+			rerr := a.reloadFeedsFromDisk()
+			if removed := a.st.DeleteRSSFeed(feedURL, title); removed > 0 {
+				a.refresh()
+				a.reconcileSelection()
+			}
+			if rerr != nil {
 				a.setRSSFeedFeedback("删除订阅失败：" + rerr.Error())
 				return
 			}

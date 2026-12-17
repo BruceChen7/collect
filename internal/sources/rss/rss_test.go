@@ -169,13 +169,16 @@ func TestParseFeedResolvesLinksAndJSONSummary(t *testing.T) {
 	if len(items) != 2 || items[0].URL != "https://example.com/posts/one" || items[0].FullText || !NeedsFullText(items[0]) {
 		t.Fatalf("relative rss item wrong: %+v", items)
 	}
+	if items[0].FeedURL != "https://example.com/blog/feed.xml" {
+		t.Fatalf("rss feed url = %q", items[0].FeedURL)
+	}
 	if items[1].FullText || !NeedsFullText(items[1]) {
 		t.Fatalf("long description summary should need full text: %+v", items[1])
 	}
 
 	atom := `<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><entry><title>Rel</title><id>urn:2</id><link rel="alternate" href="posts/atom"/><summary>short</summary></entry></feed>`
 	atomItems, err := ParseFeed([]byte(atom), "", "https://example.com/blog/feed.xml")
-	if err != nil || len(atomItems) != 1 || atomItems[0].URL != "https://example.com/blog/posts/atom" || atomItems[0].FullText {
+	if err != nil || len(atomItems) != 1 || atomItems[0].URL != "https://example.com/blog/posts/atom" || atomItems[0].FullText || atomItems[0].FeedURL != "https://example.com/blog/feed.xml" {
 		t.Fatalf("relative atom item = %+v err=%v", atomItems, err)
 	}
 
@@ -184,7 +187,7 @@ func TestParseFeedResolvesLinksAndJSONSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jsonItems) != 2 || jsonItems[0].URL != "https://example.com/j/1" || jsonItems[0].Body != "Short JSON summary" || jsonItems[0].FullText || !NeedsFullText(jsonItems[0]) {
+	if len(jsonItems) != 2 || jsonItems[0].URL != "https://example.com/j/1" || jsonItems[0].Body != "Short JSON summary" || jsonItems[0].FullText || !NeedsFullText(jsonItems[0]) || jsonItems[0].FeedURL != "https://example.com/blog/feed.json" {
 		t.Fatalf("json summary item wrong: %+v", jsonItems)
 	}
 	if jsonItems[1].URL != "https://example.com/j/2" || jsonItems[1].Body != "Full JSON body" || !jsonItems[1].FullText || NeedsFullText(jsonItems[1]) {

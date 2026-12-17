@@ -20,6 +20,17 @@ func (a *app) selectKey(key string) {
 	a.startRSSEnrichment()
 }
 
+func (a *app) reconcileSelection() {
+	if it := a.selected.Get(); it != nil {
+		if it.Key() != a.sel.Get() {
+			a.sel.Set(it.Key())
+		}
+		return
+	}
+	a.sel.Set("")
+	a.detailOpen.Set(false)
+}
+
 func (a *app) moveSelection(delta int) {
 	vis := a.filtered.Get()
 	if len(vis) == 0 {

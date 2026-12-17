@@ -1919,12 +1919,21 @@ func TestRSSDeleteDuringFetchDoesNotResurrect(t *testing.T) {
 
 	releaseGate()
 	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。")
+		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。")
 	})
 	app.WaitUntil(3*time.Second, func() bool {
 		s, err := loadSettings(settingsPath)
 		return err == nil && !feedURLPresent(s.Feeds, srv.URL)
 	})
+	st, err := store.Open(filepath.Join(dataDir, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range st.Items() {
+		if it.Key() == "rss:delete-during-fetch" || it.Title == "Delete During Fetch Item" {
+			t.Fatalf("deleted feed item resurrected after in-flight sync: %+v", it)
+		}
+	}
 }
 
 func TestRSSOPMLImportViaPicker(t *testing.T) {
@@ -3300,5 +3309,81 @@ func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
 	if !strings.Contains(web.Source.HTML, "Extracted rich body with enough linked article text") ||
 		!strings.Contains(web.Source.HTML, "https://example.com/p.png") {
 		t.Fatalf("webview did not switch to extracted HTML: %s", web.Source.HTML)
+	}
+}
+
+func TestDeleteRSSFeedRemovesAllRelatedArticles(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		base := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+		archived := base.Add(-30 * time.Minute)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceRSS, ExternalID: "a-legacy", Kind: model.KindArticle,
+					Title: "Feed A Legacy Story", Body: "a", Container: "Feed A",
+					HTMLChecked: true, Unread: true, Starred: true, SavedAt: base,
+				},
+				{
+					Source: model.SourceRSS, ExternalID: "a-old", Kind: model.KindArticle,
+					Title: "Feed A Old Story", Body: "a", Container: "Feed A",
+					FeedURL: "https://example.com/a.xml", HTMLChecked: true, Unread: true,
+					ArchivedAt: &archived, SavedAt: archived,
+				},
+				{
+					Source: model.SourceRSS, ExternalID: "b-1", Kind: model.KindArticle,
+					Title: "Feed B Story", Body: "b", Container: "Feed B",
+					FeedURL: "https://example.com/b.xml", HTMLChecked: true, Unread: true,
+					SavedAt: base.Add(-2 * time.Hour),
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "r-1", Kind: model.KindLink,
+					Title: "Other Source Story", Body: "r", Unread: true,
+					SavedAt: base.Add(-3 * time.Hour),
+				},
+			})
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds: []feedSettings{
+				{URL: "https://example.com/a.xml", Title: "Feed A"},
+				{URL: "https://example.com/b.xml", Title: "Feed B"},
+			},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "Feed A Legacy Story")
+	openSettingsPane(t, app, "rss")
+	waitText(t, app, "Feed A")
+	app.Press("id:deleteFeed-0")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已删除订阅：https://example.com/a.xml")
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		items := st.Items()
+		if len(items) != 2 {
+			return false
+		}
+		for _, it := range items {
+			if it.Key() == "rss:a-legacy" || it.Key() == "rss:a-old" {
+				return false
+			}
+		}
+		return true
+	})
+	app.Press("id:closeSettings")
+	waitText(t, app, "Feed B Story")
+	if app.Exists("text:Feed A Legacy Story") || app.Exists("text:Feed A Old Story") {
+		t.Fatal("deleted feed articles remain in UI")
 	}
 }
