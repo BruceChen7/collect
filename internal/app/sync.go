@@ -142,6 +142,17 @@ func (a *app) syncRSS(auto bool) {
 				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
 				return
 			}
+			subscribed := make(map[string]bool, len(snapshot))
+			for _, f := range a.feedsSig.Get() {
+				subscribed[f.URL] = true
+			}
+			kept := all[:0]
+			for _, it := range all {
+				if it.FeedURL == "" || subscribed[it.FeedURL] {
+					kept = append(kept, it)
+				}
+			}
+			all = kept
 			added := a.st.Upsert(all)
 			a.refresh()
 			a.startRSSEnrichment()

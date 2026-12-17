@@ -221,3 +221,47 @@ func TestSetMediaLocalPath(t *testing.T) {
 	}
 	t.Fatal("item missing after reopen")
 }
+
+func TestDeleteRSSFeedRemovesOnlyRelatedArticles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	feedA := sample("a-1", t1)
+	feedA.Container = "Feed A"
+	feedA.FeedURL = "https://example.com/a.xml"
+	feedA.Starred = true
+	legacyA := sample("a-legacy", t1)
+	legacyA.Container = "Feed A"
+	feedB := sample("b-1", t1)
+	feedB.Container = "Feed B"
+	feedB.FeedURL = "https://example.com/b.xml"
+	feedC := sample("c-1", t1)
+	feedC.Container = "Feed A"
+	feedC.FeedURL = "https://example.com/c.xml"
+	raindrop := model.Item{Source: model.SourceRaindrop, ExternalID: "r-1", Kind: model.KindLink, Title: "Raindrop"}
+	s.Upsert([]model.Item{feedA, legacyA, feedB, feedC, raindrop})
+
+	if got := s.DeleteRSSFeed("https://example.com/missing.xml", "Missing Feed"); got != 0 {
+		t.Fatalf("DeleteRSSFeed missing = %d, want 0", got)
+	}
+	if got := s.DeleteRSSFeed("https://example.com/a.xml", "Feed A"); got != 2 {
+		t.Fatalf("DeleteRSSFeed feed A = %d, want 2", got)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, it := range reopened.Items() {
+		keys[it.Key()] = true
+	}
+	if keys["rss:a-1"] || keys["rss:a-legacy"] {
+		t.Fatalf("deleted feed items remain: %v", keys)
+	}
+	if !keys["rss:b-1"] || !keys["rss:c-1"] || !keys["raindrop:r-1"] {
+		t.Fatalf("unrelated items were removed: %v", keys)
+	}
+}

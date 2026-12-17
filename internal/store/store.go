@@ -174,6 +174,45 @@ func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullTe
 	return true
 }
 
+// DeleteRSSFeed removes every RSS item belonging to feedURL, including items
+// stored before FeedURL was recorded when their Container matches container.
+func (s *Store) DeleteRSSFeed(feedURL, container string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	feedURL = strings.TrimSpace(feedURL)
+	container = strings.TrimSpace(container)
+	kept := s.items[:0]
+	removed := 0
+	for _, it := range s.items {
+		if rssItemBelongsToFeed(it, feedURL, container) {
+			removed++
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if removed == 0 {
+		return 0
+	}
+	s.items = kept
+	s.index = make(map[string]int, len(kept))
+	for i, it := range kept {
+		s.index[it.Key()] = i
+	}
+	_ = s.saveLocked()
+	return removed
+}
+
+func rssItemBelongsToFeed(it model.Item, feedURL, container string) bool {
+	if it.Source != model.SourceRSS {
+		return false
+	}
+	itemFeedURL := strings.TrimSpace(it.FeedURL)
+	if feedURL != "" && itemFeedURL == feedURL {
+		return true
+	}
+	return itemFeedURL == "" && container != "" && strings.EqualFold(strings.TrimSpace(it.Container), container)
+}
+
 // SetMediaLocalPath records a downloaded first-media local path. Reports whether the item exists.
 func (s *Store) SetMediaLocalPath(key, localPath string) bool {
 	s.mu.Lock()
