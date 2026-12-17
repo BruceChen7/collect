@@ -65,15 +65,6 @@ func (a *app) toggleStar() {
 	a.refresh()
 }
 
-func (a *app) toggleArchive() {
-	it := a.selected.Get()
-	if it == nil {
-		return
-	}
-	a.st.SetArchived(it.Key(), !it.Archived())
-	a.refresh()
-}
-
 func (a *app) openOriginal() {
 	it := a.selected.Get()
 	if it == nil || it.URL == "" {

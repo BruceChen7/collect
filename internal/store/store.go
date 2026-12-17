@@ -1,7 +1,7 @@
 // Package store persists unified items as one JSON file. It is deliberately
 // boring: a single file under the app data directory, atomic rename on save,
-// and merge semantics that never lose local state (star/read/archive) when a
-// source re-sends an item.
+// and merge semantics that never lose local state (star/read) when a source
+// re-sends an item.
 package store
 
 import (
@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"collect/internal/model"
 )
@@ -21,15 +20,16 @@ import (
 // Store is a goroutine-safe item collection backed by one JSON file.
 // A nil path keeps everything in memory (tests, previews).
 type Store struct {
-	mu    sync.Mutex
-	path  string
-	items []model.Item
-	index map[string]int // Key -> position in items
+	mu      sync.Mutex
+	path    string
+	items   []model.Item
+	index   map[string]int // Key -> position in items
+	deleted map[string]bool
 }
 
 // Open loads the file at path if present; a missing file starts empty.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, index: map[string]int{}}
+	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}}
 	if path == "" {
 		return s, nil
 	}
@@ -40,14 +40,22 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(data, &s.items); err != nil {
-		return nil, err
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &s.items); err != nil {
+			return nil, err
+		}
 	}
 	for i, it := range s.items {
 		s.index[it.Key()] = i
+	}
+	deletedData, err := os.ReadFile(deletedPath(path))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if len(deletedData) > 0 {
+		if err := json.Unmarshal(deletedData, &s.deleted); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -62,18 +70,21 @@ func (s *Store) Items() []model.Item {
 	return out
 }
 
-// Upsert merges incoming items by Key. Local state (Starred, Unread,
-// ArchivedAt) always wins over the incoming copy; content fields refresh,
-// except extracted full-text state survives summary-only refreshes.
+// Upsert merges incoming items by Key. Local state (Starred, Unread) always
+// wins over the incoming copy; content fields refresh, except extracted
+// full-text state survives summary-only refreshes.
 // It returns how many items were newly added.
 func (s *Store) Upsert(incoming []model.Item) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	added := 0
 	for _, it := range incoming {
+		if s.deleted[it.Key()] {
+			continue
+		}
 		if pos, ok := s.index[it.Key()]; ok {
 			old := s.items[pos]
-			it.Starred, it.Unread, it.ArchivedAt = old.Starred, old.Unread, old.ArchivedAt
+			it.Starred, it.Unread = old.Starred, old.Unread
 			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) {
 				if !it.FullText {
 					if old.FullText {
@@ -122,22 +133,28 @@ func (s *Store) ToggleStar(key string) bool {
 	return s.items[pos].Starred
 }
 
-// SetArchived archives or unarchives an item. Reports the new state.
-func (s *Store) SetArchived(key string, archived bool) bool {
+// DeleteItem removes the item at key and persists, reporting what was removed.
+func (s *Store) DeleteItem(key string) (model.Item, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pos, ok := s.index[key]
 	if !ok {
-		return false
+		return model.Item{}, false
 	}
-	if archived {
-		now := time.Now()
-		s.items[pos].ArchivedAt = &now
-	} else {
-		s.items[pos].ArchivedAt = nil
+	removed := s.items[pos]
+	copy(s.items[pos:], s.items[pos+1:])
+	s.items = s.items[:len(s.items)-1]
+	s.index = make(map[string]int, len(s.items))
+	for i, it := range s.items {
+		s.index[it.Key()] = i
 	}
+	if s.deleted == nil {
+		s.deleted = map[string]bool{}
+	}
+	s.deleted[key] = true
 	_ = s.saveLocked()
-	return archived
+	_ = s.saveDeletedLocked()
+	return removed, true
 }
 
 // SetExtractedText records extracted article fields without overwriting fields
@@ -260,6 +277,27 @@ func (s *Store) MarkRead(key string) {
 	}
 }
 
+func deletedPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasSuffix(path, ".json") {
+		return strings.TrimSuffix(path, ".json") + ".deleted.json"
+	}
+	return path + ".deleted.json"
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
@@ -268,14 +306,18 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+	return writeFileAtomic(s.path, data)
+}
+
+func (s *Store) saveDeletedLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(s.deleted, "", "  ")
+	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return writeFileAtomic(deletedPath(s.path), data)
 }
 
 func sortBySavedDesc(items []model.Item) {

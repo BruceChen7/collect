@@ -72,13 +72,13 @@ func (a *app) listProps() listui.Props {
 
 func (a *app) detailProps(compact bool) detailui.Props {
 	return detailui.Props{
-		Selected:        func() *model.Item { return a.selected.Get() },
-		Compact:         compact,
-		OnBack:          func() { a.detailOpen.Set(false) },
-		OnOpenOriginal:  a.openOriginal,
-		OnToggleStar:    a.toggleStar,
-		OnToggleArchive: a.toggleArchive,
-		OnCopyLink:      a.copySelectedLink,
+		Selected:       func() *model.Item { return a.selected.Get() },
+		Compact:        compact,
+		OnBack:         func() { a.detailOpen.Set(false) },
+		OnOpenOriginal: a.openOriginal,
+		OnToggleStar:   a.toggleStar,
+		OnDelete:       a.requestDeleteSelected,
+		OnCopyLink:     a.copySelectedLink,
 	}
 }
 

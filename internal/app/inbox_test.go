@@ -9,13 +9,10 @@ import (
 
 func TestFilterItems(t *testing.T) {
 	saved := time.Date(2026, 12, 16, 9, 0, 0, 0, time.Local)
-	archivedAt := saved
 	items := []model.Item{
 		{Source: model.SourceTelegram, ExternalID: "1", Title: "未读文章", Body: "alpha", URL: "https://a.example", Unread: true, SavedAt: saved},
 		{Source: model.SourceRaindrop, ExternalID: "2", Title: "星标未读", Body: "beta", Starred: true, Unread: true, SavedAt: saved},
-		{Source: model.SourceRSS, ExternalID: "3", Title: "已归档", Body: "gamma", ArchivedAt: &archivedAt, SavedAt: saved},
 		{Source: model.SourceRSS, ExternalID: "4", Title: "已读", Body: "delta", SavedAt: saved},
-		{Source: model.SourceTelegram, ExternalID: "5", Title: "归档但未读星标", Body: "epsilon", Unread: true, Starred: true, ArchivedAt: &archivedAt, SavedAt: saved},
 	}
 	cases := []struct {
 		name  string
@@ -26,7 +23,6 @@ func TestFilterItems(t *testing.T) {
 		{name: "unread", chip: "unread", want: []string{"1", "2"}},
 		{name: "star", chip: "star", want: []string{"2"}},
 		{name: "all", chip: "all", want: []string{"1", "2", "4"}},
-		{name: "archived", chip: "archived", want: []string{"3", "5"}},
 		{name: "query matches body", chip: "all", query: "alpha", want: []string{"1"}},
 		{name: "query no match", chip: "all", query: "zzz", want: nil},
 		{name: "query matches title", chip: "all", query: "星标", want: []string{"2"}},

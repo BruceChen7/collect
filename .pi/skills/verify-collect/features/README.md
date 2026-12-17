@@ -34,6 +34,6 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Inbox filtering and search](./inbox-filter-search.md) covers source tabs, search matching, combined empty state, and clearing filters.
-- [Item detail, star and archive](./item-detail-star-archive.md) covers opening a demo item, star/archive mutations, persisted state, and the archived view after reload.
+- [Item detail, star and delete](./item-detail-star-delete.md) covers opening a demo item, star/delete mutations, delete confirmation cancel/confirm, and persisted store state.
 - [Settings and RSS subscriptions](./settings-rss-management.md) covers opening settings, adding/deleting a subscription, persisted settings, and closing the dialog.
 - [Sync controls and feedback](./sync-controls-feedback.md) covers the three sync controls, Telegram fallback label, and deterministic missing-token/missing-login feedback.

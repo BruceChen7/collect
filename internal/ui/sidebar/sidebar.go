@@ -49,22 +49,16 @@ func View(cx *core.Scope, p Props) core.Node {
 			kit.Txt(cx, "视图", 11, core.FontWeightSemibold, colors.Faint),
 			navRow(cx, p, lucide.Inbox,
 				func() string {
-					return fmt.Sprintf("收件箱 · %d 未读", p.CountWhere(func(it model.Item) bool { return it.Unread && !it.Archived() }))
+					return fmt.Sprintf("收件箱 · %d 未读", p.CountWhere(func(it model.Item) bool { return it.Unread }))
 				},
 				func() bool { return p.Chip() == "unread" },
 				func() { p.SetChip("unread") }),
 			navRow(cx, p, lucide.Star,
 				func() string {
-					return fmt.Sprintf("星标 · %d", p.CountWhere(func(it model.Item) bool { return it.Starred && !it.Archived() }))
+					return fmt.Sprintf("星标 · %d", p.CountWhere(func(it model.Item) bool { return it.Starred }))
 				},
 				func() bool { return p.Chip() == "star" },
 				func() { p.SetChip("star") }),
-			navRow(cx, p, lucide.Archive,
-				func() string {
-					return fmt.Sprintf("已归档 · %d", p.CountWhere(func(it model.Item) bool { return it.Archived() }))
-				},
-				func() bool { return p.Chip() == "archived" },
-				func() { p.SetChip("archived") }),
 
 			core.View{Style: kit.FillStyle},
 			kit.Txt(cx, "同步", 11, core.FontWeightSemibold, colors.Faint),

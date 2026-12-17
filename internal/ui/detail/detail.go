@@ -13,13 +13,13 @@ import (
 )
 
 type Props struct {
-	Selected        func() *model.Item
-	Compact         bool
-	OnBack          func()
-	OnOpenOriginal  func()
-	OnToggleStar    func()
-	OnToggleArchive func()
-	OnCopyLink      func()
+	Selected       func() *model.Item
+	Compact        bool
+	OnBack         func()
+	OnOpenOriginal func()
+	OnToggleStar   func()
+	OnDelete       func()
+	OnCopyLink     func()
 }
 
 func View(cx *core.Scope, p Props) core.Node {
@@ -50,13 +50,6 @@ func View(cx *core.Scope, p Props) core.Node {
 		}
 		return "星标"
 	}
-	archiveLabel := func() string {
-		if it := sel(); it != nil && it.Archived() {
-			return "取消归档"
-		}
-		return "归档"
-	}
-
 	var toolbar []core.Node
 	if p.Compact {
 		toolbar = []core.Node{
@@ -80,9 +73,8 @@ func View(cx *core.Scope, p Props) core.Node {
 				OnPress: p.OnToggleStar,
 			},
 			ui.IconButton{
-				Icon: lucide.Archive, LabelFunc: archiveLabel, TestID: "archiveToggle",
-				Selected: func() bool { it := sel(); return it != nil && it.Archived() },
-				OnPress:  p.OnToggleArchive,
+				Icon: lucide.Trash, Label: "删除", TestID: "deleteItem",
+				OnPress: p.OnDelete,
 			},
 			copyLink(),
 		}
@@ -114,10 +106,11 @@ func View(cx *core.Scope, p Props) core.Node {
 				LabelFunc: starLabel,
 			},
 			ui.Button{
-				Variant:  ui.ButtonSecondary,
-				Icon:     lucide.Archive,
-				TextFunc: archiveLabel,
-				OnPress:  p.OnToggleArchive,
+				Variant: ui.ButtonDanger,
+				Icon:    lucide.Trash,
+				Text:    "删除",
+				OnPress: p.OnDelete,
+				TestID:  "deleteItem",
 			},
 			core.View{Style: core.Style{FlexGrow: 1}},
 			copyLink(),
@@ -498,9 +491,6 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 				}
 				if it.Starred {
 					s += " · 已星标"
-				}
-				if it.Archived() {
-					s += " · 已归档"
 				}
 				return s
 			}),
