@@ -171,9 +171,6 @@ func buildRichDocument(it *model.Item, bodyHTML string, pal core.Palette, compac
 	if it.Starred {
 		status += " · 已星标"
 	}
-	if it.Archived() {
-		status += " · 已归档"
-	}
 	provRow("本地状态", status)
 
 	doc := strings.NewReplacer(

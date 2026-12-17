@@ -17,7 +17,8 @@ func sample(id string, saved time.Time) model.Item {
 }
 
 func TestUpsertPreservesLocalStateAndSorts(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "items.json"))
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +45,26 @@ func TestUpsertPreservesLocalStateAndSorts(t *testing.T) {
 	if !got.Starred || got.Unread || got.Title != "renamed remotely" {
 		t.Fatalf("local state lost or content not refreshed: %+v", got)
 	}
-	if !s.SetArchived("rss:new", true) || !s.Items()[0].Archived() {
-		t.Fatal("archive failed")
+	removed, ok := s.DeleteItem("rss:new")
+	if !ok || removed.ExternalID != "new" {
+		t.Fatalf("DeleteItem = %+v, %v", removed, ok)
+	}
+	if _, ok := s.DeleteItem("rss:new"); ok {
+		t.Fatal("DeleteItem should miss an already deleted key")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := reopened.Items()
+	if len(remaining) != 1 || remaining[0].ExternalID != "old" {
+		t.Fatalf("persisted items after delete = %+v", remaining)
+	}
+	if added := reopened.Upsert([]model.Item{sample("new", t2)}); added != 0 {
+		t.Fatalf("deleted item resurrected on upsert: added = %d", added)
+	}
+	if items := reopened.Items(); len(items) != 1 || items[0].ExternalID != "old" {
+		t.Fatalf("items after tombstoned upsert = %+v", items)
 	}
 }
 
@@ -269,5 +288,42 @@ func TestDeleteRSSFeedRemovesOnlyRelatedArticles(t *testing.T) {
 	}
 	if !keys["rss:b-1"] || !keys["rss:c-1"] || !keys["raindrop:r-1"] {
 		t.Fatalf("unrelated items were removed: %v", keys)
+	}
+}
+
+func TestDeleteItemRebuildsIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	s.Upsert([]model.Item{sample("a", t0), sample("b", t0.Add(time.Hour)), sample("c", t0.Add(2*time.Hour))})
+	if removed, ok := s.DeleteItem("rss:b"); !ok || removed.ExternalID != "b" {
+		t.Fatalf("DeleteItem(middle) = %+v, %v", removed, ok)
+	}
+	if !s.ToggleStar("rss:c") {
+		t.Fatal("ToggleStar on shifted index failed")
+	}
+	s.MarkRead("rss:a")
+	foundC := false
+	for _, it := range s.Items() {
+		if it.ExternalID == "a" && it.Unread {
+			t.Fatal("MarkRead on first item failed after shift")
+		}
+		if it.ExternalID == "c" && it.Starred {
+			foundC = true
+		}
+	}
+	if !foundC {
+		t.Fatal("ToggleStar did not update shifted item c")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := reopened.Items()
+	if len(remaining) != 2 {
+		t.Fatalf("remaining = %+v", remaining)
 	}
 }

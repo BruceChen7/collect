@@ -27,6 +27,7 @@ const (
 	secretTelegramSessionKey = "telegram_session_key"
 
 	telegramOpTimeout     = 10 * time.Minute
+	telegramDeleteTimeout = 60 * time.Second
 	telegramThumbTimeout  = 60 * time.Second
 	telegramThumbMaxBytes = 4 << 20
 )
@@ -181,6 +182,14 @@ func (a *app) telegramLoggedIn() bool {
 	return a.telegramAccount().loggedIn()
 }
 
+func (a *app) invalidateTelegramSession() {
+	a.tgStateSeq++
+	a.tgSessionSaved.Set(false)
+	a.tgAuthorized.Set(false)
+	a.tgAutoSynced = false
+	a.tgStep.Set(tgStepIdle)
+}
+
 func (a *app) tryAutoSyncTelegram() {
 	if a.tgSessionSaved.Get() && !a.tgAutoSynced && a.syncTelegramLive() {
 		a.tgAutoSynced = true
@@ -194,9 +203,12 @@ func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
-	if kind == tgOpSync || kind == tgOpLogout {
+	switch kind {
+	case tgOpSync, tgOpLogout:
 		ctx, cancel = context.WithTimeout(context.Background(), telegramOpTimeout)
-	} else {
+	case tgOpDelete:
+		ctx, cancel = context.WithTimeout(context.Background(), telegramDeleteTimeout)
+	default:
 		ctx, cancel = context.WithCancel(context.Background())
 	}
 	a.cancelTelegramThumb()
@@ -299,11 +311,7 @@ func (a *app) syncTelegramLive() bool {
 				}()
 				return
 			case errors.Is(err, errTelegramNotLoggedIn):
-				a.tgStateSeq++
-				a.tgAuthorized.Set(false)
-				a.tgSessionSaved.Set(false)
-				a.tgStep.Set(tgStepIdle)
-				a.tgAutoSynced = false
+				a.invalidateTelegramSession()
 				a.setTelegramFeedback("Telegram 同步失败：登录会话已失效，请在「设置」里重新登录，或改用导出文件导入。")
 			default:
 				a.tgStep.Set(tgStepIdle)
@@ -327,6 +335,27 @@ func (a *app) syncTelegramLive() bool {
 }
 
 var telegramLiveFetch func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) = telegramLiveCatchUp
+
+var telegramDeleteMessages func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) error = telegramLiveDeleteMessages
+
+func telegramDeleteRequest(ids []int) *tg.MessagesDeleteMessagesRequest {
+	return &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids}
+}
+
+func telegramLiveDeleteMessages(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) error {
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
+	return client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return errTelegramNotLoggedIn
+		}
+		_, err = client.API().MessagesDeleteMessages(ctx, telegramDeleteRequest(ids))
+		return err
+	})
+}
 
 func (a *app) fetchTelegramCatchUp(ctx context.Context, apiID int, sessionPath string, watermark int) ([]model.Item, int, error) {
 	if apiID <= 0 {
@@ -593,11 +622,7 @@ func (a *app) executePendingLogout() {
 		saved, _ := a.telegramStateNow(apiID, sessionPath)
 		if !saved {
 			cx.Post(func() {
-				a.tgStateSeq++
-				a.tgSessionSaved.Set(false)
-				a.tgAuthorized.Set(false)
-				a.tgAutoSynced = false
-				a.tgStep.Set(tgStepIdle)
+				a.invalidateTelegramSession()
 				a.setTelegramFeedback("已退出 Telegram 登录（本机会话已清除）。")
 				a.finishTelegramOp()
 			})
@@ -666,11 +691,7 @@ func (a *app) runTelegramLogout(ctx context.Context, apiID int, sessionPath stri
 			return
 		}
 		cx.Post(func() {
-			a.tgStateSeq++
-			a.tgSessionSaved.Set(false)
-			a.tgAuthorized.Set(false)
-			a.tgAutoSynced = false
-			a.tgStep.Set(tgStepIdle)
+			a.invalidateTelegramSession()
 			if serverSkipped {
 				a.setTelegramFeedback("已退出 Telegram 登录，本机会话已删除（服务器端登出已跳过：api 凭据不可用，仅删除本机会话）。")
 			} else {
@@ -771,10 +792,7 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 			a.tgThumbCancel = nil
 			if err != nil {
 				if errors.Is(err, errTelegramNotLoggedIn) {
-					a.tgStateSeq++
-					a.tgSessionSaved.Set(false)
-					a.tgAuthorized.Set(false)
-					a.tgStep.Set(tgStepIdle)
+					a.invalidateTelegramSession()
 				}
 			} else if a.st.SetMediaLocalPath(key, path) {
 				a.refresh()
@@ -946,10 +964,7 @@ func (a *app) startTelegramThumbPrefetch() {
 			a.tgPrefetchBusy = false
 			a.tgPrefetchCancel = nil
 			if errors.Is(runErr, errTelegramNotLoggedIn) {
-				a.tgStateSeq++
-				a.tgSessionSaved.Set(false)
-				a.tgAuthorized.Set(false)
-				a.tgStep.Set(tgStepIdle)
+				a.invalidateTelegramSession()
 			}
 		})
 	}()

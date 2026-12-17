@@ -76,7 +76,6 @@ type Item struct {
 	FeedURL         string          `json:"feed_url,omitempty"`
 	Starred         bool            `json:"starred"`
 	Unread          bool            `json:"unread"`
-	ArchivedAt      *time.Time      `json:"archived_at,omitempty"`
 	SavedAt         time.Time       `json:"saved_at"`
 	SyncedAt        time.Time       `json:"synced_at"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
@@ -96,6 +95,3 @@ func (it Item) Domain() string {
 	}
 	return strings.TrimPrefix(u.Host, "www.")
 }
-
-// Archived reports whether the user archived this item locally.
-func (it Item) Archived() bool { return it.ArchivedAt != nil }

@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const raindropDesc = "把 Raindrop 收藏同步进收件箱；只读远端，本地星标与归档不受影响。"
+const raindropDesc = "把 Raindrop 收藏同步进收件箱；只读远端，本地星标与已读不受影响。"
 
 func raindropBody(cx *core.Scope, pg page) core.Node {
 	p := pg.p

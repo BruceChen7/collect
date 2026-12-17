@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,11 +34,13 @@ type app struct {
 	cfg settings
 
 	items           *core.Signal[[]model.Item]
-	chip            *core.Signal[string] // unread | star | all | archived
+	chip            *core.Signal[string] // unread | star | all
 	query           *core.Signal[string]
 	sel             *core.Signal[string] // selected item Key
 	detailOpen      *core.Signal[bool]   // compact layout: showing detail page
-	editing         *core.Signal[bool]   // search field focused (guards j/k/s)
+	deleteOpen      *core.Signal[bool]
+	deleteCandidate *core.Signal[*model.Item]
+	editing         *core.Signal[bool] // search field focused (guards j/k/s)
 	status          *core.Signal[string]
 	settingsOpen    *core.Signal[bool]
 	settingsPane    *core.Signal[string]
@@ -95,14 +98,21 @@ type app struct {
 
 var autoRSSOnLaunch = true
 
+func shouldSeedDemoItems(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 func Root(cx *core.Scope) core.Node {
 	cx.SetTheme(uitheme.New())
 
-	st, err := store.Open(filepath.Join(cx.DataDir(), "items.json"))
+	itemsPath := filepath.Join(cx.DataDir(), "items.json")
+	seedDemo := shouldSeedDemoItems(itemsPath)
+	st, err := store.Open(itemsPath)
 	if err != nil {
 		st, _ = store.Open("")
 	}
-	if len(st.Items()) == 0 {
+	if seedDemo && len(st.Items()) == 0 {
 		st.Upsert(demoItems())
 	}
 	reconcileCachedTelegramThumbs(st, filepath.Join(cx.DataDir(), "media"))
@@ -118,16 +128,18 @@ func Root(cx *core.Scope) core.Node {
 	}
 
 	a := &app{
-		cx:         cx,
-		st:         st,
-		cfg:        cfg,
-		items:      core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
-		chip:       core.NewSignal(cx, "unread"),
-		query:      core.NewSignal(cx, ""),
-		sel:        core.NewSignal(cx, ""),
-		detailOpen: core.NewSignal(cx, false),
-		editing:    core.NewSignal(cx, false),
-		status:     core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
+		cx:              cx,
+		st:              st,
+		cfg:             cfg,
+		items:           core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
+		chip:            core.NewSignal(cx, "unread"),
+		query:           core.NewSignal(cx, ""),
+		sel:             core.NewSignal(cx, ""),
+		detailOpen:      core.NewSignal(cx, false),
+		deleteOpen:      core.NewSignal(cx, false),
+		deleteCandidate: core.NewSignal(cx, (*model.Item)(nil)),
+		editing:         core.NewSignal(cx, false),
+		status:          core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
 	}
 	a.feedsSig = core.NewSignalFunc(cx, append([]feedSettings(nil), a.cfg.Feeds...), func(_, _ []feedSettings) bool { return false })
 	var feedSeedErr error
@@ -271,40 +283,30 @@ func Root(cx *core.Scope) core.Node {
 		go a.rssPollLoop(done)
 	}
 
-	return core.View{
-		Style: kit.FillStyle,
-		Children: []core.Node{
-			core.Show{
-				When: func() bool { return a.compact.Get() },
-				Then: func(cx *core.Scope) core.Node { return a.mobileRoot(cx) },
-				Else: func(cx *core.Scope) core.Node { return a.desktopRoot(cx) },
-			},
-			settingsui.Dialog(cx, a.settingsDialogProps()),
+	children := []core.Node{
+		core.Show{
+			When: func() bool { return a.compact.Get() },
+			Then: func(cx *core.Scope) core.Node { return a.mobileRoot(cx) },
+			Else: func(cx *core.Scope) core.Node { return a.desktopRoot(cx) },
 		},
+		settingsui.Dialog(cx, a.settingsDialogProps()),
 	}
+	children = append(children, a.deleteDialogNodes()...)
+	return core.View{Style: kit.FillStyle, Children: children}
 }
 
 func filterItems(items []model.Item, chip, query string) []model.Item {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []model.Item
 	for _, it := range items {
-		if chip == "archived" {
-			if !it.Archived() {
+		switch chip {
+		case "unread":
+			if !it.Unread {
 				continue
 			}
-		} else {
-			if it.Archived() {
+		case "star":
+			if !it.Starred {
 				continue
-			}
-			switch chip {
-			case "unread":
-				if !it.Unread {
-					continue
-				}
-			case "star":
-				if !it.Starred {
-					continue
-				}
 			}
 		}
 		if q != "" && !strings.Contains(strings.ToLower(it.Title+" "+it.Body+" "+it.URL+" "+strings.Join(it.Tags, " ")), q) {

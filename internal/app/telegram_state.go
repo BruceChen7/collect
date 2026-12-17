@@ -91,6 +91,7 @@ const (
 	tgOpLogin  tgOpKind = "login"
 	tgOpLogout tgOpKind = "logout"
 	tgOpSync   tgOpKind = "sync"
+	tgOpDelete tgOpKind = "delete"
 )
 
 type telegramOpState struct {

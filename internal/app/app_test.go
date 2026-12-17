@@ -85,12 +85,21 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 	if app.Exists("text:来源（点按筛选）") {
 		t.Fatal("sidebar source filters should be removed")
 	}
+	if app.Exists("text:已归档") {
+		t.Fatal("archive view should be removed")
+	}
 	if got := app.Find("id:desktopUpdatedAt").Text; got != "更新于 09:30" {
 		t.Fatalf("desktop updated pill = %q, want 更新于 09:30", got)
 	}
 
 	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:gh-trending-20261216") })
+	if len(app.Query("role:button 归档")) != 0 {
+		t.Fatal("detail archive button should be removed")
+	}
+	if !app.Exists("id:deleteItem") {
+		t.Fatal("detail delete button missing")
+	}
 
 	app.Press("id:starToggle")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已星标") })
@@ -991,6 +1000,9 @@ func TestMobileHeaderShowsUpdatedTimeWithoutSourceTabs(t *testing.T) {
 	if app.Exists("id:chipTabs") {
 		t.Fatal("mobile should not repeat status filters above the list")
 	}
+	if app.Exists("text:已归档") {
+		t.Fatal("mobile archive tab should be removed")
+	}
 	if got := app.Find("id:mobileUpdatedAt").Text; got != "更新于 09:30" {
 		t.Fatalf("mobile updated pill = %q, want 更新于 09:30", got)
 	}
@@ -1039,7 +1051,7 @@ func TestMobileDetailClearsSafeAreaAndFitsToolbar(t *testing.T) {
 	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
 	waitText(t, app, "收藏时间（来源侧）")
 
-	for _, sel := range []string{"id:openOriginal", "id:starToggle", "role:button 归档", "role:button 复制链接", "role:button 返回"} {
+	for _, sel := range []string{"id:openOriginal", "id:starToggle", "role:button 删除", "role:button 复制链接", "role:button 返回"} {
 		matches := app.Query(sel)
 		if len(matches) != 1 {
 			t.Fatalf("%s matched %d views, want 1", sel, len(matches))
@@ -3302,7 +3314,6 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 		dataDir = cx.DataDir()
 		_ = os.MkdirAll(dataDir, 0o755)
 		base := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
-		archived := base.Add(-30 * time.Minute)
 		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
 			st.Upsert([]model.Item{
 				{
@@ -3320,7 +3331,7 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 					Source: model.SourceRSS, ExternalID: "a-old", Kind: model.KindArticle,
 					Title: "Feed A Old Story", Body: "a", Container: "Feed A",
 					FeedURL: "https://example.com/a.xml", HTMLChecked: true, Unread: true,
-					ArchivedAt: &archived, SavedAt: archived,
+					SavedAt: base.Add(-30 * time.Minute),
 				},
 				{
 					Source: model.SourceRSS, ExternalID: "b-1", Kind: model.KindArticle,

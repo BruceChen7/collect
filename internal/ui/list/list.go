@@ -39,7 +39,6 @@ func chipTabs(cx *core.Scope, p Props) core.Node {
 			{Value: "unread", Label: "未读"},
 			{Value: "star", Label: "星标"},
 			{Value: "all", Label: "全部条目"},
-			{Value: "archived", Label: "已归档"},
 		},
 		Value:    p.Chip,
 		OnChange: p.SetChip,
@@ -116,8 +115,6 @@ func mobileHeaderTitle(cx *core.Scope, chip func() string, color func() core.Col
 			return "全部条目"
 		case "star":
 			return "星标"
-		case "archived":
-			return "已归档"
 		default:
 			return "收件箱"
 		}
@@ -382,9 +379,6 @@ func bottomTabBar(cx *core.Scope, p Props) core.Node {
 			bottomTab(cx, p, lucide.Star, func() string { return "星标" },
 				func() bool { return p.Chip() == "star" },
 				func() { p.SetChip("star"); p.CloseDetail() }),
-			bottomTab(cx, p, lucide.Archive, func() string { return "已归档" },
-				func() bool { return p.Chip() == "archived" },
-				func() { p.SetChip("archived"); p.CloseDetail() }),
 		),
 	)
 }
