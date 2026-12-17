@@ -305,8 +305,16 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		return kit.DetailParagraphs(it.Title, it.URL, it.Body)
 	}
 
+	isYouTube := func() bool {
+		it := sel()
+		return it != nil && it.Source == model.SourceYouTube
+	}
 	nodes := detailHeaderNodes(cx, p)
 	nodes = append(nodes,
+		core.Show{
+			When: isYouTube,
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, sel) },
+		},
 		core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 			return core.Text{
 				ContentFunc: func() string { return item() },
@@ -323,7 +331,10 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 			},
 		},
 
-		mediaPreview(cx, sel),
+		core.Show{
+			When: func() bool { return !isYouTube() },
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, sel) },
+		},
 
 		// media summary (thumbnail-first policy: local file arrives only after download)
 		core.Show{

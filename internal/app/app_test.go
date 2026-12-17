@@ -33,11 +33,14 @@ import (
 func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
 		autoRSSOnLaunch = false
+		autoYouTubeSyncOnLaunch = false
 		fetchRSSArticle = func(context.Context, string) (rss.ExtractedArticle, error) {
 			return rss.ExtractedArticle{}, errors.New("rss article fetch disabled in tests")
 		}
 		os.Setenv("RAINDROP_TOKEN", "")
 		os.Setenv("COLLECT_TELEGRAM_EXPORT", "")
+		os.Setenv("COLLECT_YOUTUBE_CLIENT_ID", "")
+		os.Setenv("COLLECT_YOUTUBE_CLIENT_SECRET", "")
 		return m.Run()
 	})
 }
@@ -385,11 +388,15 @@ func TestSettingsTabKeyboardNavigation(t *testing.T) {
 	app.Key("down")
 	waitText(t, app, "Telegram 账号")
 	app.Key("down")
+	waitText(t, app, "未配置 OAuth 客户端")
+	app.Key("down")
 	waitText(t, app, "定时轮询")
 	app.Key("down")
 	waitText(t, app, "在线升级")
 	app.Key("up")
 	waitText(t, app, "定时轮询")
+	app.Key("up")
+	waitText(t, app, "未配置 OAuth 客户端")
 	app.Key("up")
 	waitText(t, app, "Telegram 账号")
 	app.Key("home")

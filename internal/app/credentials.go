@@ -12,6 +12,11 @@ import (
 const secretRaindropToken = "raindrop_token"
 
 const (
+	secretYouTubeRefreshToken       = "youtube_refresh_token"
+	secretYouTubeCustomClientSecret = "youtube_custom_client_secret"
+)
+
+const (
 	tokenStateNone        = "none"
 	tokenStateSaved       = "saved"
 	tokenStateEnv         = "env"

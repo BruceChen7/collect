@@ -17,6 +17,7 @@ const (
 	SourceTelegram Source = "telegram"
 	SourceRaindrop Source = "raindrop"
 	SourceRSS      Source = "rss"
+	SourceYouTube  Source = "youtube"
 )
 
 // Label is the user-facing source name.
@@ -28,6 +29,8 @@ func (s Source) Label() string {
 		return "Raindrop"
 	case SourceRSS:
 		return "RSS"
+	case SourceYouTube:
+		return "YouTube"
 	default:
 		return string(s)
 	}
