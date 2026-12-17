@@ -854,7 +854,7 @@ func TestScreenshotSyncBusy(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return requests.Load() >= 2 })
 }
 
-func TestMobileSyncTabBusyLabel(t *testing.T) {
+func TestMobilePullToRefreshBusy(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
@@ -883,9 +883,12 @@ func TestMobileSyncTabBusyLabel(t *testing.T) {
 	}
 	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
-	app.Press("id:mobileSyncButton")
+	if app.Exists("id:mobileSyncButton") {
+		t.Fatal("mobile header should not show a dedicated sync button")
+	}
+	app.PullToRefresh("id:items")
 	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
-	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:mobileSyncButton").Props.Busy })
+	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:items").Scroll.Refreshing })
 	unblock()
 	settingsPath := filepath.Join(dataDir, "settings.json")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -900,6 +903,7 @@ func TestMobileSyncTabBusyLabel(t *testing.T) {
 		}
 		return false
 	})
+	app.WaitUntil(3*time.Second, func() bool { return !app.Find("id:items").Scroll.Refreshing })
 }
 
 func TestScreenshotSettings(t *testing.T) {
@@ -2721,7 +2725,7 @@ func TestMobileShowsSyncFeedback(t *testing.T) {
 	}
 	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
-	app.Press("id:mobileSyncButton")
+	app.PullToRefresh("id:items")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Raindrop 未同步：在「设置」里填 Test token 存入钥匙串，或在启动环境设置 RAINDROP_TOKEN 后点同步。")
 	})
