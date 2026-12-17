@@ -3,7 +3,6 @@ package list
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -112,13 +111,10 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 						mobileHeaderTitle(cx, p.Chip, colors.Text),
 						mobileHeaderSubtitle(cx, colors.Muted),
 					),
-					kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 2},
-						mobileSyncButton(cx, p),
-						ui.IconButton{
-							Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
-							OnPress: p.OnSettings,
-						},
-					),
+					ui.IconButton{
+						Icon: lucide.Settings, Label: "设置", TestID: "settingsButton",
+						OnPress: p.OnSettings,
+					},
 				),
 				sourceTabs(cx, p, "mobileSourceTabs"),
 				kit.SearchInput(cx, p.SearchRef, p.Query, p.SetQuery, p.SetEditing),
@@ -135,7 +131,7 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 					},
 				},
 			),
-			itemsList(cx, p),
+			mobileItemsList(cx, p),
 			bottomTabBar(cx, p),
 		},
 	}
@@ -158,50 +154,59 @@ func mobileHeaderTitle(cx *core.Scope, chip func() string, color func() core.Col
 	return title
 }
 
-func mobileSyncButton(cx *core.Scope, p Props) core.Node {
-	return base.Button{
-		OnPress: func(core.PressEvent) { p.OnSyncAll() },
-		LabelFunc: func() string {
-			if p.BusyAll() {
-				return "同步中"
-			}
-			return "同步"
-		},
-		Busy:   p.BusyAll,
-		TestID: "mobileSyncButton",
-		Style: core.Style{
-			Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 8,
-			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-		},
-		StyleFunc: func() core.Style {
-			colors := ui.ColorsOf(cx)
-			return core.Style{
-				Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
-				Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
-				FocusVisible: ui.FocusRing(cx, -2),
-			}
-		},
-		Children: []core.Node{core.Icon{
-			SVG: lucide.RefreshCw(),
-			StyleFunc: func() core.Style {
-				colors := ui.ColorsOf(cx)
-				style := core.Style{Width: core.Pt(17), Height: core.Pt(17), Color: colors.Muted()}
-				if p.BusyAll() {
-					style.Color = cx.Palette().Accent
-					if !ui.ReduceMotion(cx) {
-						style.Animation = core.KeyframeAnimation{Keyframes: core.KeyframesSpin}
-					}
-				}
-				return style
-			},
-		}},
-	}
-}
-
 func mobileHeaderSubtitle(cx *core.Scope, color func() core.Color) core.Text {
 	subtitle := kit.Txt(cx, "本地同步", 12.5, core.FontWeightNormal, color)
 	subtitle.TestID = "mobileListSubtitle"
 	return subtitle
+}
+
+func mobileItemsList(cx *core.Scope, p Props) core.Node {
+	cellStyle := core.Style{
+		Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+		MinHeight: core.Pt(ui.RowHeight - 8), Padding: core.Symmetric(4, 10),
+		CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0),
+	}
+	return core.View{
+		Label: "收藏条目",
+		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
+		Children: []core.Node{core.List{
+			TestID: "items",
+			Count:  func() int { return len(p.Filtered()) },
+			Key: func(i int) any {
+				list := p.Filtered()
+				if i < 0 || i >= len(list) {
+					return i
+				}
+				return list[i].Key()
+			},
+			EstimatedSize: 98,
+			Empty:         emptyView(cx, p),
+			Style: core.Style{
+				FlexGrow: 1, MinHeight: core.Pt(0),
+				Padding: core.All(8),
+			},
+			Row: func(cx2 *core.Scope, row core.ListRow) core.Node {
+				return core.View{
+					Style: cellStyle,
+					LabelFunc: func() string {
+						list := p.Filtered()
+						i := row.Index()
+						if i >= 0 && i < len(list) {
+							return list[i].Title
+						}
+						return ""
+					},
+					Children: []core.Node{itemRow(cx2, p, row)},
+				}
+			},
+			OnRefresh: func() {
+				if !p.BusyAll() {
+					p.OnSyncAll()
+				}
+			},
+			Refreshing: p.BusyAll,
+		}},
+	}
 }
 
 func itemsList(cx *core.Scope, p Props) core.Node {
