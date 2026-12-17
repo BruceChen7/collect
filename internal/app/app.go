@@ -33,7 +33,6 @@ type app struct {
 	cfg settings
 
 	items           *core.Signal[[]model.Item]
-	filter          *core.Signal[string] // "" = all sources
 	chip            *core.Signal[string] // unread | star | all | archived
 	query           *core.Signal[string]
 	sel             *core.Signal[string] // selected item Key
@@ -123,7 +122,6 @@ func Root(cx *core.Scope) core.Node {
 		st:         st,
 		cfg:        cfg,
 		items:      core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
-		filter:     core.NewSignal(cx, ""),
 		chip:       core.NewSignal(cx, "unread"),
 		query:      core.NewSignal(cx, ""),
 		sel:        core.NewSignal(cx, ""),
@@ -212,7 +210,7 @@ func Root(cx *core.Scope) core.Node {
 		return w > 0 && w < 760
 	})
 	a.filtered = core.NewMemoFunc(cx, func() []model.Item {
-		return filterItems(a.items.Get(), a.filter.Get(), a.chip.Get(), a.query.Get())
+		return filterItems(a.items.Get(), a.chip.Get(), a.query.Get())
 	}, func(_, _ []model.Item) bool { return false })
 	a.selected = core.NewMemo(cx, func() *model.Item {
 		key := a.sel.Get()
@@ -286,13 +284,10 @@ func Root(cx *core.Scope) core.Node {
 	}
 }
 
-func filterItems(items []model.Item, source, chip, query string) []model.Item {
+func filterItems(items []model.Item, chip, query string) []model.Item {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []model.Item
 	for _, it := range items {
-		if source != "" && string(it.Source) != source {
-			continue
-		}
 		if chip == "archived" {
 			if !it.Archived() {
 				continue
@@ -318,6 +313,16 @@ func filterItems(items []model.Item, source, chip, query string) []model.Item {
 		out = append(out, it)
 	}
 	return out
+}
+
+func latestSyncedAt(items []model.Item) time.Time {
+	var latest time.Time
+	for _, it := range items {
+		if it.SyncedAt.After(latest) {
+			latest = it.SyncedAt
+		}
+	}
+	return latest
 }
 
 func (a *app) desktopRoot(cx *core.Scope) core.Node {
