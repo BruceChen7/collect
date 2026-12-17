@@ -142,7 +142,7 @@ func (a *app) openSettings() {
 	a.tokenDraft.Set("")
 	a.tgEditingCreds.Set(false)
 	if a.compact != nil && a.compact.Get() {
-		a.settingsPane.Set("")
+		a.settingsPane.Set(settingsui.PaneOverview)
 	}
 	a.settingsOpen.Set(true)
 	a.refreshTokenState()

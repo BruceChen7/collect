@@ -60,16 +60,13 @@ type app struct {
 	tgCredsSaved     *core.Signal[bool]
 	tgEditingCreds   *core.Signal[bool]
 	tgStateSeq       int
-	tgOpCancel       context.CancelFunc
-	tgOpKind         string
-	tgPendingLogout  bool
-	tgStep           *core.Signal[string]
+	tgOp             telegramOpState
+	tgStep           *core.Signal[tgStep]
 	tgPhoneDraft     *core.Signal[string]
 	tgCodeDraft      *core.Signal[string]
 	tgPassDraft      *core.Signal[string]
 	tgAPIIDDraft     *core.Signal[string]
 	tgAPIHashDraft   *core.Signal[string]
-	tgLogin          *telegramLogin
 	tgAutoSynced     bool
 	tgThumbBusy      bool
 	tgThumbKey       string
@@ -95,7 +92,6 @@ type app struct {
 	feedsSig      *core.Signal[[]feedSettings]
 	rssURLDraft   *core.Signal[string]
 	rssTitleDraft *core.Signal[string]
-	rssBusy       bool
 }
 
 var autoRSSOnLaunch = true
@@ -161,7 +157,7 @@ func Root(cx *core.Scope) core.Node {
 	a.rssURLDraft = core.NewSignal(cx, "")
 	a.rssTitleDraft = core.NewSignal(cx, "")
 	a.settingsOpen = core.NewSignal(cx, false)
-	a.settingsPane = core.NewSignal(cx, "")
+	a.settingsPane = core.NewSignal(cx, settingsui.PaneOverview)
 	a.settingsMsg = core.NewSignal(cx, "")
 	a.settingsMsgPane = core.NewSignal(cx, "")
 	a.rssFeedMsg = core.NewSignal(cx, "")

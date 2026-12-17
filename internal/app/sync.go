@@ -93,6 +93,10 @@ func (a *app) rssPollLoop(done <-chan struct{}) {
 	}
 }
 
+func (a *app) setRSSBusy(on bool) {
+	a.busyRSS.Set(on)
+}
+
 func (a *app) syncRSS(auto bool) {
 	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
 	if len(snapshot) == 0 {
@@ -101,14 +105,13 @@ func (a *app) syncRSS(auto bool) {
 		}
 		return
 	}
-	if a.rssBusy {
+	if a.busyRSS.Get() {
 		if !auto {
 			a.setFeedback("RSS 同步已在进行中。")
 		}
 		return
 	}
-	a.rssBusy = true
-	a.busyRSS.Set(true)
+	a.setRSSBusy(true)
 	a.rssLastSync = time.Now()
 	if !auto {
 		a.setStatus("正在轮询 RSS…")
@@ -137,8 +140,7 @@ func (a *app) syncRSS(auto bool) {
 		}
 		cx.Post(func() {
 			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
-				a.rssBusy = false
-				a.busyRSS.Set(false)
+				a.setRSSBusy(false)
 				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
 				return
 			}
@@ -161,8 +163,7 @@ func (a *app) syncRSS(auto bool) {
 				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
 			}
 			if len(validators) == 0 {
-				a.rssBusy = false
-				a.busyRSS.Set(false)
+				a.setRSSBusy(false)
 				if !auto || added > 0 || failures > 0 {
 					a.setFeedback(msg)
 				}
@@ -178,8 +179,7 @@ func (a *app) syncRSS(auto bool) {
 					}
 				})
 				cx.Post(func() {
-					a.rssBusy = false
-					a.busyRSS.Set(false)
+					a.setRSSBusy(false)
 					persistFailed := false
 					if err != nil {
 						msg += "但校验器未持久化：" + err.Error()
@@ -212,7 +212,7 @@ func (a *app) syncTelegram() {
 }
 
 func (a *app) importTelegramFile(path string, onSuccess func(string)) {
-	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.tgOp.blocks(a.busyTelegram.Get()) {
 		a.setFeedback("Telegram 同步/导入已在进行中。")
 		return
 	}
@@ -226,7 +226,7 @@ func (a *app) importTelegramFile(path string, onSuccess func(string)) {
 }
 
 func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
-	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.tgOp.blocks(a.busyTelegram.Get()) {
 		a.setFeedback("Telegram 同步/导入已在进行中。")
 		return
 	}

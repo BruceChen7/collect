@@ -26,15 +26,6 @@ const (
 	secretTelegramAPIHash    = "telegram_api_hash"
 	secretTelegramSessionKey = "telegram_session_key"
 
-	tgStepIdle     = "idle"
-	tgStepCode     = "code"
-	tgStepPassword = "password"
-	tgStepDone     = "done"
-
-	tgOpLogin  = "login"
-	tgOpLogout = "logout"
-	tgOpSync   = "sync"
-
 	telegramOpTimeout     = 10 * time.Minute
 	telegramThumbTimeout  = 60 * time.Second
 	telegramThumbMaxBytes = 4 << 20
@@ -176,8 +167,18 @@ func (a *app) refreshTelegramState() {
 	}()
 }
 
+func (a *app) telegramAccount() telegramAccount {
+	return telegramAccount{
+		sessionSaved: a.tgSessionSaved.Get(),
+		authorized:   a.tgAuthorized.Get(),
+		credsSaved:   a.tgCredsSaved.Get(),
+		apiID:        a.cfg.TelegramAPIID,
+		step:         a.tgStep.Get(),
+	}
+}
+
 func (a *app) telegramLoggedIn() bool {
-	return a.tgSessionSaved.Get() || a.tgAuthorized.Get()
+	return a.telegramAccount().loggedIn()
 }
 
 func (a *app) tryAutoSyncTelegram() {
@@ -186,8 +187,8 @@ func (a *app) tryAutoSyncTelegram() {
 	}
 }
 
-func (a *app) beginTelegramOp(kind string) (context.Context, bool) {
-	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
+	if a.tgOp.blocks(a.busyTelegram.Get()) {
 		a.setTelegramFeedback("Telegram 操作正在进行中，请等待当前操作完成或取消后再试。")
 		return nil, false
 	}
@@ -200,8 +201,7 @@ func (a *app) beginTelegramOp(kind string) (context.Context, bool) {
 	}
 	a.cancelTelegramThumb()
 	a.cancelTelegramPrefetch()
-	a.tgOpCancel = cancel
-	a.tgOpKind = kind
+	a.tgOp.begin(kind, cancel)
 	return ctx, true
 }
 
@@ -225,14 +225,10 @@ func (a *app) cancelTelegramPrefetch() {
 }
 
 func (a *app) finishTelegramOp() {
-	if a.tgOpKind == tgOpSync {
+	if a.tgOp.kind == tgOpSync {
 		a.busyTelegram.Set(false)
 	}
-	a.tgOpCancel = nil
-	a.tgOpKind = ""
-	a.tgLogin = nil
-	if a.tgPendingLogout {
-		a.tgPendingLogout = false
+	if a.tgOp.finish() {
 		a.executePendingLogout()
 	}
 }
@@ -250,24 +246,23 @@ func (a *app) syncTelegramLive() bool {
 	cx := a.cx
 	cfgSnap := a.cfg
 	apiID := cfgSnap.TelegramAPIID
-	cursor := cfgSnap.TelegramSyncCursor
+	cursor := telegramCursor{value: cfgSnap.TelegramSyncCursor, seeded: cfgSnap.TelegramSyncSeeded}
 	sessionPath := a.telegramSessionPath()
-	if !cfgSnap.TelegramSyncSeeded {
-		seed := telegramsrc.TelegramWatermark(a.st.Items())
+	if cursor.needsSeed() {
+		cursor = cursor.seededAt(telegramsrc.TelegramWatermark(a.st.Items()))
 		if err := a.updateSettings(func(s *settings) {
-			s.TelegramSyncCursor = seed
-			s.TelegramSyncSeeded = true
+			s.TelegramSyncCursor = cursor.value
+			s.TelegramSyncSeeded = cursor.seeded
 		}); err != nil {
 			a.setTelegramFeedback("Telegram 同步失败：保存同步游标失败：" + err.Error())
 			a.finishTelegramOp()
 			return true
 		}
-		a.cfg.TelegramSyncCursor = seed
-		a.cfg.TelegramSyncSeeded = true
-		cursor = seed
+		a.cfg.TelegramSyncCursor = cursor.value
+		a.cfg.TelegramSyncSeeded = cursor.seeded
 	}
 	go func() {
-		items, newCursor, err := a.fetchTelegramCatchUp(ctx, apiID, sessionPath, cursor)
+		items, newCursor, err := a.fetchTelegramCatchUp(ctx, apiID, sessionPath, cursor.watermark())
 		cx.Post(func() {
 			added := 0
 			if len(items) > 0 {
@@ -276,14 +271,15 @@ func (a *app) syncTelegramLive() bool {
 			}
 			switch {
 			case err == nil:
+				next := cursor.advanced(newCursor)
 				a.tgAuthorized.Set(true)
 				a.tgStep.Set(tgStepDone)
 				a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条。", len(items), added))
 				a.startXPreviewEnrichment()
 				go func() {
 					if serr := a.updateSettings(func(s *settings) {
-						s.TelegramSyncCursor = newCursor
-						s.TelegramSyncSeeded = true
+						s.TelegramSyncCursor = next.value
+						s.TelegramSyncSeeded = next.seeded
 					}); serr != nil {
 						cx.Post(func() {
 							a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条，但同步游标未持久化：%v（下次同步会重新补齐）。", len(items), added, serr))
@@ -294,8 +290,8 @@ func (a *app) syncTelegramLive() bool {
 						return
 					}
 					cx.Post(func() {
-						a.cfg.TelegramSyncCursor = newCursor
-						a.cfg.TelegramSyncSeeded = true
+						a.cfg.TelegramSyncCursor = next.value
+						a.cfg.TelegramSyncSeeded = next.seeded
 						a.finishTelegramOp()
 						a.maybeDownloadSelectedThumb()
 						a.startTelegramThumbPrefetch()
@@ -412,7 +408,7 @@ func (a *app) startTelegramLogin() {
 		a.setTelegramFeedback("Telegram 登录失败：先填手机号（带国家区号，如 +86…）。")
 		return
 	}
-	if a.tgLogin != nil {
+	if a.tgOp.login != nil {
 		a.setTelegramFeedback("Telegram 登录已在进行中。")
 		return
 	}
@@ -426,8 +422,8 @@ func (a *app) startTelegramLogin() {
 	}
 	apiID := a.cfg.TelegramAPIID
 	sessionPath := a.telegramSessionPath()
-	login := &telegramLogin{cancel: a.tgOpCancel, codeCh: make(chan string, 1), passCh: make(chan string, 1)}
-	a.tgLogin = login
+	login := &telegramLogin{cancel: a.tgOp.cancel, codeCh: make(chan string, 1), passCh: make(chan string, 1)}
+	a.tgOp.setLogin(login)
 	a.tgStep.Set(tgStepIdle)
 	a.setTelegramFeedback("正在连接 Telegram 并发送登录验证码…")
 	cx := a.cx
@@ -526,12 +522,12 @@ func (a *app) submitTelegramCode() {
 	if code == "" {
 		return
 	}
-	if a.tgLogin == nil {
+	if a.tgOp.login == nil {
 		a.setTelegramFeedback("当前没有进行中的 Telegram 登录。")
 		return
 	}
 	select {
-	case a.tgLogin.codeCh <- code:
+	case a.tgOp.login.codeCh <- code:
 		a.tgCodeDraft.Set("")
 	default:
 		a.setTelegramFeedback("验证码已提交，等待处理中。")
@@ -543,12 +539,12 @@ func (a *app) submitTelegramPassword() {
 	if strings.TrimSpace(pw) == "" {
 		return
 	}
-	if a.tgLogin == nil {
+	if a.tgOp.login == nil {
 		a.setTelegramFeedback("当前没有进行中的 Telegram 登录。")
 		return
 	}
 	select {
-	case a.tgLogin.passCh <- pw:
+	case a.tgOp.login.passCh <- pw:
 		a.tgPassDraft.Set("")
 	default:
 		a.setTelegramFeedback("密码已提交，等待处理中。")
@@ -556,30 +552,21 @@ func (a *app) submitTelegramPassword() {
 }
 
 func (a *app) cancelTelegramLogin() {
-	if a.tgLogin != nil {
-		a.tgLogin.cancel()
-	}
+	a.tgOp.cancelLogin()
 	a.tgStep.Set(tgStepIdle)
 	a.setTelegramFeedback("已取消 Telegram 登录。")
 }
 
 func (a *app) logoutTelegram() {
-	if a.tgOpKind == tgOpLogout {
+	switch a.tgOp.planLogout() {
+	case logoutAlreadyRunning:
 		a.setTelegramFeedback("退出登录已在进行中")
 		return
-	}
-	if a.tgOpCancel != nil || a.tgLogin != nil {
-		if a.tgOpKind != tgOpSync && a.tgOpKind != tgOpLogin {
-			a.setTelegramFeedback("Telegram 操作正在进行中，请等待当前操作完成或取消后再试。")
-			return
-		}
-		if a.tgOpCancel != nil {
-			a.tgOpCancel()
-		}
-		if a.tgLogin != nil && a.tgLogin.cancel != nil {
-			a.tgLogin.cancel()
-		}
-		a.tgPendingLogout = true
+	case logoutBlocked:
+		a.setTelegramFeedback("Telegram 操作正在进行中，请等待当前操作完成或取消后再试。")
+		return
+	case logoutCancelThenStart:
+		a.tgOp.requestCancelAndLogout()
 		a.setTelegramFeedback("正在取消当前 Telegram 操作，完成后将退出 Telegram 登录…")
 		return
 	}
@@ -751,7 +738,7 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 	if !telegramThumbEligible(it) {
 		return
 	}
-	if a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.tgOp.blocks(a.busyTelegram.Get()) {
 		return
 	}
 	if !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
@@ -873,7 +860,7 @@ func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, 
 }
 
 func (a *app) startTelegramThumbPrefetch() {
-	if a.tgPrefetchBusy || a.tgThumbBusy || a.busyTelegram.Get() || a.tgOpCancel != nil || a.tgLogin != nil {
+	if a.tgPrefetchBusy || a.tgThumbBusy || a.tgOp.blocks(a.busyTelegram.Get()) {
 		return
 	}
 	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
