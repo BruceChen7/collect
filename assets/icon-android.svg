@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="0 0 108 108">
+  <defs>
+    <radialGradient id="paper" cx="0.28" cy="0.18" r="1.2">
+      <stop offset="0" stop-color="#fbf7ee"/>
+      <stop offset="0.58" stop-color="#efe5d3"/>
+      <stop offset="1" stop-color="#e1d2b8"/>
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#paper)"/>
+  <g transform="translate(21 21) scale(0.9166667)">
+    <path d="M17.0 19.0 H26.0 Q29.0 19.0 29.0 22.0 V57.0 L21.5 51.0 L14.0 57.0 V22.0 Q14.0 19.0 17.0 19.0 Z" fill="#1F6FEB" transform="rotate(-10 21.5 38)"/>
+    <path d="M45.0 21.0 H54.0 Q57.0 21.0 57.0 24.0 V59.0 L49.5 53.0 L42.0 59.0 V24.0 Q42.0 21.0 45.0 21.0 Z" fill="#E3A008" transform="rotate(10 49.5 40)"/>
+    <path d="M31.0 13.0 H41.0 Q44.0 13.0 44.0 16.0 V55.0 L36.0 48.0 L28.0 55.0 V16.0 Q28.0 13.0 31.0 13.0 Z" fill="#1C1C1E"/>
+  </g>
+</svg>
