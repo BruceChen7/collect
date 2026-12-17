@@ -3312,7 +3312,7 @@ func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
 	}
 }
 
-func TestDeleteRSSFeedRemovesAllRelatedArticles(t *testing.T) {
+func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	var dataDir string
 	root := func(cx *core.Scope) core.Node {
 		dataDir = cx.DataDir()
@@ -3324,7 +3324,13 @@ func TestDeleteRSSFeedRemovesAllRelatedArticles(t *testing.T) {
 				{
 					Source: model.SourceRSS, ExternalID: "a-legacy", Kind: model.KindArticle,
 					Title: "Feed A Legacy Story", Body: "a", Container: "Feed A",
-					HTMLChecked: true, Unread: true, Starred: true, SavedAt: base,
+					HTMLChecked: true, Unread: true, SavedAt: base,
+				},
+				{
+					Source: model.SourceRSS, ExternalID: "a-starred", Kind: model.KindArticle,
+					Title: "Feed A Starred Story", Body: "a", Container: "Feed A",
+					FeedURL: "https://example.com/a.xml", HTMLChecked: true, Unread: true,
+					Starred: true, SavedAt: base.Add(-10 * time.Minute),
 				},
 				{
 					Source: model.SourceRSS, ExternalID: "a-old", Kind: model.KindArticle,
@@ -3371,19 +3377,18 @@ func TestDeleteRSSFeedRemovesAllRelatedArticles(t *testing.T) {
 			return false
 		}
 		items := st.Items()
-		if len(items) != 2 {
+		if len(items) != 3 {
 			return false
 		}
+		kept := map[string]bool{}
 		for _, it := range items {
-			if it.Key() == "rss:a-legacy" || it.Key() == "rss:a-old" {
-				return false
-			}
+			kept[it.Key()] = true
 		}
-		return true
+		return kept["rss:a-starred"] && kept["rss:b-1"] && kept["raindrop:r-1"]
 	})
 	app.Press("id:closeSettings")
-	waitText(t, app, "Feed B Story")
+	waitText(t, app, "Feed A Starred Story")
 	if app.Exists("text:Feed A Legacy Story") || app.Exists("text:Feed A Old Story") {
-		t.Fatal("deleted feed articles remain in UI")
+		t.Fatal("unstarred feed articles remain in UI")
 	}
 }
