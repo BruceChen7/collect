@@ -451,9 +451,22 @@ func (a *app) desktopRoot(cx *core.Scope) core.Node {
 }
 
 func (a *app) mobileRoot(cx *core.Scope) core.Node {
-	return core.Show{
-		When: func() bool { return a.detailOpen.Get() && a.selected.Get() != nil },
-		Then: func(cx *core.Scope) core.Node { return detailui.View(cx, a.detailProps(true)) },
-		Else: func(cx *core.Scope) core.Node { return listui.Mobile(cx, a.listProps()) },
+	return core.View{
+		Style: kit.FillStyle,
+		Children: []core.Node{
+			listui.Mobile(cx, a.listProps()),
+			core.Show{
+				When: func() bool { return a.detailOpen.Get() && a.selected.Get() != nil },
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{
+							Position: core.Absolute,
+							Top:      core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
+						},
+						Children: []core.Node{detailui.View(cx, a.detailProps(true))},
+					}
+				},
+			},
+		},
 	}
 }

@@ -1020,6 +1020,52 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 	waitText(t, app, "收件箱")
 }
 
+func TestMobileBackRestoresListScrollPosition(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			base := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+			var items []model.Item
+			for i := 0; i < 60; i++ {
+				items = append(items, model.Item{
+					Source: model.SourceRSS, ExternalID: fmt.Sprintf("mobile-%02d", i), Kind: model.KindArticle,
+					Title: fmt.Sprintf("Mobile Item %02d", i), Body: fmt.Sprintf("mobile body %02d", i),
+					URL: fmt.Sprintf("https://example.com/mobile/%02d", i), Unread: true,
+					SavedAt: base.Add(-time.Duration(i) * time.Minute),
+				})
+			}
+			st.Upsert(items)
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("text:全部条目")
+	waitText(t, app, "全部条目")
+	app.Scroll("id:items", 5000)
+	app.Settle()
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:Mobile Item 59") })
+	before := app.Find("id:items").Offset.Y
+	if before <= 0 {
+		t.Fatalf("list did not scroll before opening detail: offset=%v", before)
+	}
+	app.Press("id:items >> text:Mobile Item 59")
+	waitText(t, app, "收藏时间（来源侧）")
+	app.Press("role:button 返回")
+	waitText(t, app, "收件箱")
+	app.Settle()
+	after := app.Find("id:items").Offset.Y
+	if after != before {
+		t.Fatalf("list scroll offset after back = %v, want %v", after, before)
+	}
+	if !app.Exists("text:Mobile Item 59") {
+		t.Fatalf("clicked item not visible after back (offset %v)\n%s", after, app.Dump())
+	}
+}
+
 func TestMobileHeaderShowsUpdatedTimeWithoutSourceTabs(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
