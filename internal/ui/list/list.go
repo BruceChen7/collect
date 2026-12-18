@@ -249,7 +249,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 	colors := ui.ColorsOf(cx)
 	item := func() model.Item {
 		list := p.Filtered()
-		i := core.Untracked(cx, row.Index)
+		i := row.Index()
 		if i < 0 || i >= len(list) {
 			return model.Item{}
 		}
@@ -258,7 +258,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 	return core.View{
 		OnPress: func(core.PressEvent) {
 			list := p.Filtered()
-			i := core.Untracked(cx, row.Index)
+			i := row.Index()
 			if i >= 0 && i < len(list) {
 				p.SelectKey(list[i].Key())
 			}

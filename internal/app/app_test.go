@@ -3447,6 +3447,42 @@ func TestRSSDetailDoesNotReloadOnMarkReadStarOrUnrelatedEnrichment(t *testing.T)
 	})
 }
 
+func TestAllItemsFastScrollShowsRowsAtDeepOffset(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			base := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+			var items []model.Item
+			for i := 0; i < 60; i++ {
+				items = append(items, model.Item{
+					Source: model.SourceRSS, ExternalID: fmt.Sprintf("item-%02d", i), Kind: model.KindArticle,
+					Title: fmt.Sprintf("Scroll Item %02d", i), Body: fmt.Sprintf("scroll body %02d", i),
+					URL: fmt.Sprintf("https://example.com/%02d", i), Unread: true,
+					SavedAt: base.Add(-time.Duration(i) * time.Minute),
+				})
+			}
+			st.Upsert(items)
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "Scroll Item 00")
+	app.Press("id:chipTabs >> text:全部")
+	waitText(t, app, "全部条目")
+	app.Scroll("id:items", 5000)
+	app.Settle()
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:Scroll Item 59") })
+	app.Press("id:items >> text:Scroll Item 59")
+	waitStoredItem(t, app, dataDir, "rss:item-59", func(it model.Item) bool { return !it.Unread })
+}
+
 func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	var dataDir string
 	root := func(cx *core.Scope) core.Node {
