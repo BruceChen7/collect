@@ -57,39 +57,51 @@ type app struct {
 	telegramPath    *core.Signal[string]
 	tokenSeq        int
 
-	tgSessionSaved   *core.Signal[bool]
-	tgAuthorized     *core.Signal[bool]
-	tgCredsSaved     *core.Signal[bool]
-	tgEditingCreds   *core.Signal[bool]
-	tgStateSeq       int
-	tgOp             telegramOpState
-	tgStep           *core.Signal[tgStep]
-	tgPhoneDraft     *core.Signal[string]
-	tgCodeDraft      *core.Signal[string]
-	tgPassDraft      *core.Signal[string]
-	tgAPIIDDraft     *core.Signal[string]
-	tgAPIHashDraft   *core.Signal[string]
-	tgAutoSynced     bool
-	tgThumbBusy      bool
-	tgThumbKey       string
-	tgThumbCancel    context.CancelFunc
-	tgThumbSeq       int
-	tgPrefetchCancel context.CancelFunc
-	tgPrefetchSeq    int
-	tgPrefetchBusy   bool
-	xPreviewBusy     bool
-	xPreviewTried    map[string]bool
-	rssEnrichBusy    bool
-	rssEnrichTried   map[string]bool
-	rssLastSync      time.Time
-	rssIntervalDraft *core.Signal[string]
-	busyRaindrop     *core.Signal[bool]
-	busyRSS          *core.Signal[bool]
-	busyTelegram     *core.Signal[bool]
-	searchRef        *core.Ref
-	compact          *core.Memo[bool]
-	filtered         *core.Memo[[]model.Item]
-	selected         *core.Memo[*model.Item]
+	tgSessionSaved      *core.Signal[bool]
+	tgAuthorized        *core.Signal[bool]
+	tgCredsSaved        *core.Signal[bool]
+	tgEditingCreds      *core.Signal[bool]
+	tgStateSeq          int
+	tgOp                telegramOpState
+	tgStep              *core.Signal[tgStep]
+	tgPhoneDraft        *core.Signal[string]
+	tgCodeDraft         *core.Signal[string]
+	tgPassDraft         *core.Signal[string]
+	tgAPIIDDraft        *core.Signal[string]
+	tgAPIHashDraft      *core.Signal[string]
+	tgAutoSynced        bool
+	tgThumbBusy         bool
+	tgThumbKey          string
+	tgThumbCancel       context.CancelFunc
+	tgThumbSeq          int
+	tgPrefetchCancel    context.CancelFunc
+	tgPrefetchSeq       int
+	tgPrefetchBusy      bool
+	xPreviewBusy        bool
+	xPreviewTried       map[string]bool
+	rssEnrichBusy       bool
+	rssEnrichTried      map[string]bool
+	rssLastSync         time.Time
+	rssIntervalDraft    *core.Signal[string]
+	busyRaindrop        *core.Signal[bool]
+	busyRSS             *core.Signal[bool]
+	busyTelegram        *core.Signal[bool]
+	ytView              *core.Signal[youtubeView]
+	ytEditingCustom     *core.Signal[bool]
+	ytCustomIDDraft     *core.Signal[string]
+	ytCustomSecretDraft *core.Signal[string]
+	ytAccessToken       string
+	ytAccessExpiry      time.Time
+	ytAuthCancel        context.CancelFunc
+	ytAuthSeq           int
+	ytStateSeq          int
+	ytSyncSeq           int
+	ytPrevStatus        string
+	ytAutoSynced        bool
+	searchRef           *core.Ref
+	compact             *core.Memo[bool]
+	filtered            *core.Memo[[]model.Item]
+	selected            *core.Memo[*model.Item]
 
 	feedsSig      *core.Signal[[]feedSettings]
 	rssURLDraft   *core.Signal[string]
@@ -199,6 +211,10 @@ func Root(cx *core.Scope) core.Node {
 	if a.cfg.TelegramAPIID > 0 {
 		a.tgAPIIDDraft.Set(fmt.Sprint(a.cfg.TelegramAPIID))
 	}
+	a.ytView = core.NewSignalFunc(cx, initialYouTubeView(a.cfg), func(_, _ youtubeView) bool { return false })
+	a.ytEditingCustom = core.NewSignal(cx, false)
+	a.ytCustomIDDraft = core.NewSignal(cx, "")
+	a.ytCustomSecretDraft = core.NewSignal(cx, "")
 	feedbackMsg := ""
 	if loadErr != nil {
 		feedbackMsg = "设置文件加载失败：" + loadErr.Error() + "，已按默认设置继续。"
@@ -270,6 +286,7 @@ func Root(cx *core.Scope) core.Node {
 
 	a.refreshTokenState()
 	a.refreshTelegramState()
+	a.refreshYouTubeState()
 	a.startXPreviewEnrichment()
 	a.startRSSEnrichment()
 	if it := a.selected.Get(); it != nil {

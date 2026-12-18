@@ -50,6 +50,7 @@ func New() *core.Theme {
 		p.SetColor("src-telegram", core.RGB(0x2AABEE))
 		p.SetColor("src-raindrop", core.RGB(0x0D9488))
 		p.SetColor("src-rss", core.RGB(0xEA680A))
+		p.SetColor("src-youtube", core.RGB(0xFF0033))
 		p.SetColor("star", core.RGB(0xE3A008))
 	}
 	return t

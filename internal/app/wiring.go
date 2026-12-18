@@ -40,10 +40,12 @@ func (a *app) sidebarProps() sidebarui.Props {
 		BusyRaindrop:     func() bool { return a.busyRaindrop.Get() },
 		BusyRSS:          func() bool { return a.busyRSS.Get() },
 		BusyTelegram:     func() bool { return a.busyTelegram.Get() },
+		BusyYouTube:      func() bool { return a.ytView.Get().Busy },
 		TelegramLoggedIn: a.telegramLoggedIn,
 		OnSyncRaindrop:   a.syncRaindrop,
 		OnSyncRSS:        func() { a.syncRSS(false) },
 		OnSyncTelegram:   a.syncTelegram,
+		OnSyncYouTube:    func() { a.syncYouTube(false) },
 		OnSettings:       a.openSettings,
 	}
 }
@@ -62,7 +64,7 @@ func (a *app) listProps() listui.Props {
 		Status:      func() string { return a.status.Get() },
 		UpdatedAt:   func() time.Time { return latestSyncedAt(a.items.Get()) },
 		BusyAll: func() bool {
-			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get()
+			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get() || a.ytView.Get().Busy
 		},
 		OnSyncAll:   a.syncAll,
 		OnSettings:  a.openSettings,
@@ -147,6 +149,24 @@ func (a *app) settingsDialogProps() settingsui.Props {
 			OnCancelLogin:    a.cancelTelegramLogin,
 			OnLogout:         a.logoutTelegram,
 			OnPickExport:     a.pickTelegramExport,
+		},
+		YouTube: settingsui.YouTubeProps{
+			View:              a.youtubeSettingsView,
+			OnConnect:         a.connectYouTube,
+			OnCancel:          a.cancelYouTubeAuth,
+			OnDisconnect:      a.disconnectYouTube,
+			OnSync:            func() { a.syncYouTube(false) },
+			OnToggleLiked:     a.toggleYouTubeLiked,
+			OnTogglePlaylist:  a.toggleYouTubePlaylist,
+			CustomIDDraft:     func() string { return a.ytCustomIDDraft.Get() },
+			SetCustomIDDraft:  func(v string) { a.ytCustomIDDraft.Set(v) },
+			CustomSecretDraft: func() string { return a.ytCustomSecretDraft.Get() },
+			SetCustomSecretDraft: func(v string) {
+				a.ytCustomSecretDraft.Set(v)
+			},
+			OnEditCustom:  a.toggleYouTubeCustomEdit,
+			OnSaveCustom:  a.saveYouTubeCustomClient,
+			OnClearCustom: a.clearYouTubeCustomClient,
 		},
 		RSS: settingsui.RSSProps{
 			Feeds: func() []settingsui.FeedRow {

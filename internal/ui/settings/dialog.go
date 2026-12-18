@@ -92,6 +92,56 @@ type RSSProps struct {
 	OnSaveInterval   func()
 }
 
+type YouTubePlaylistRow struct {
+	ID      string
+	Title   string
+	Count   int
+	Enabled bool
+}
+
+const (
+	YouTubeStatusNeedsClient = "needs_client"
+	YouTubeStatusNeedsAuth   = "needs_auth"
+	YouTubeStatusWaiting     = "waiting"
+	YouTubeStatusConnected   = "connected"
+	YouTubeStatusExpired     = "expired"
+)
+
+type YouTubeView struct {
+	Status        string
+	Title         string
+	RailStatus    string
+	StatusText    string
+	PillLabel     string
+	PillTone      TokenTone
+	Channel       string
+	Liked         bool
+	Playlists     []YouTubePlaylistRow
+	CanConnect    bool
+	Waiting       bool
+	Connected     bool
+	Busy          bool
+	EditingCustom bool
+	CustomSaved   bool
+}
+
+type YouTubeProps struct {
+	View                 func() YouTubeView
+	OnConnect            func()
+	OnCancel             func()
+	OnDisconnect         func()
+	OnSync               func()
+	OnToggleLiked        func(bool)
+	OnTogglePlaylist     func(string, bool)
+	CustomIDDraft        func() string
+	SetCustomIDDraft     func(string)
+	CustomSecretDraft    func() string
+	SetCustomSecretDraft func(string)
+	OnEditCustom         func()
+	OnSaveCustom         func()
+	OnClearCustom        func()
+}
+
 type Props struct {
 	Open         func() bool
 	OnOpenChange func(bool, base.Reason)
@@ -104,6 +154,7 @@ type Props struct {
 	SetEditing   func(bool)
 	Token        TokenProps
 	Telegram     TelegramProps
+	YouTube      YouTubeProps
 	RSS          RSSProps
 	Update       UpdateProps
 }
@@ -112,6 +163,7 @@ const (
 	PaneOverview = "overview"
 	PaneRaindrop = "raindrop"
 	PaneTelegram = "telegram"
+	PaneYouTube  = "youtube"
 	PaneRSS      = "rss"
 	PaneUpdate   = "update"
 
@@ -182,6 +234,7 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 	refs := map[string]*core.Ref{
 		PaneRaindrop: {},
 		PaneTelegram: {},
+		PaneYouTube:  {},
 		PaneRSS:      {},
 		PaneUpdate:   {},
 	}
@@ -214,6 +267,9 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 						}},
 						core.Show{When: func() bool { return pane() == PaneTelegram }, Then: func(cx *core.Scope) core.Node {
 							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceTelegram, 38), "Telegram", telegramDesc, PaneTelegram, telegramBody(cx, pg))
+						}},
+						core.Show{When: func() bool { return pane() == PaneYouTube }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceYouTube, 38), "YouTube", youtubeDesc, PaneYouTube, youtubeBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneRSS }, Then: func(cx *core.Scope) core.Node {
 							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceRSS, 38), "RSS 订阅", rssDesc, PaneRSS, rssBody(cx, pg))
@@ -269,6 +325,7 @@ func rail(cx *core.Scope, pg page, refs map[string]*core.Ref) core.Node {
 				Children: []core.Node{
 					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceRaindrop, 28), PaneRaindrop, "Raindrop", func() string { return tokenRailStatus(pg) }),
 					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceTelegram, 28), PaneTelegram, "Telegram", func() string { return telegramRailStatus(pg) }),
+					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceYouTube, 28), PaneYouTube, "YouTube", func() string { return youtubeRailStatus(pg) }),
 					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceRSS, 28), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
 					railItem(cx, pg, refs, iconTile(cx, lucide.RefreshCw, 28), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
 				},
@@ -297,7 +354,7 @@ func railItem(cx *core.Scope, pg page, refs map[string]*core.Ref, tile core.Node
 	}
 	subText := pg.textf(sub, 11.5, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
 	subText.MaxLines = 1
-	order := []string{PaneRaindrop, PaneTelegram, PaneRSS, PaneUpdate}
+	order := []string{PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate}
 	return core.View{
 		TestID:    "settingsTab-" + key,
 		Ref:       refs[key],
@@ -369,7 +426,7 @@ func mobileShell(cx *core.Scope, p Props) core.Node {
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				switch pane := resolvePane(p.Pane(), true); pane {
-				case PaneRaindrop, PaneTelegram, PaneRSS, PaneUpdate:
+				case PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate:
 					return mobileDetail(cx, pg, pane)
 				default:
 					return mobileOverview(cx, pg)
@@ -401,6 +458,7 @@ func mobileOverview(cx *core.Scope, pg page) core.Node {
 				pg.card(core.Symmetric(4, 6), 0,
 					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceRaindrop, 36), PaneRaindrop, "Raindrop", func() string { return tokenRailStatus(pg) }),
 					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceTelegram, 36), PaneTelegram, "Telegram", func() string { return telegramRailStatus(pg) }),
+					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceYouTube, 36), PaneYouTube, "YouTube", func() string { return youtubeRailStatus(pg) }),
 					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceRSS, 36), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
 					mobileNavRow(cx, pg, iconTile(cx, lucide.RefreshCw, 36), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
 				),
@@ -460,6 +518,8 @@ func mobileDetail(cx *core.Scope, pg page, pane string) core.Node {
 		title, body = "Raindrop", raindropBody(cx, pg)
 	case PaneTelegram:
 		title, body = "Telegram", telegramBody(cx, pg)
+	case PaneYouTube:
+		title, body = "YouTube", youtubeBody(cx, pg)
 	case PaneRSS:
 		title, body = "RSS 订阅", rssBody(cx, pg)
 	case PaneUpdate:

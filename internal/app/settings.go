@@ -21,14 +21,25 @@ type feedSettings struct {
 	LastModified string `json:"last_modified,omitempty"`
 }
 
+type youtubePlaylistSetting struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Count   int    `json:"count,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
 type settings struct {
-	TelegramExportPath     string         `json:"telegram_export_path"`
-	TelegramAPIID          int            `json:"telegram_api_id,omitempty"`
-	TelegramSyncCursor     int            `json:"telegram_sync_cursor,omitempty"`
-	TelegramSyncSeeded     bool           `json:"telegram_sync_seeded,omitempty"`
-	Feeds                  []feedSettings `json:"feeds,omitempty"`
-	FeedsSeeded            bool           `json:"feeds_seeded,omitempty"`
-	RSSPollIntervalMinutes int            `json:"rss_poll_interval_minutes,omitempty"`
+	TelegramExportPath     string                   `json:"telegram_export_path"`
+	TelegramAPIID          int                      `json:"telegram_api_id,omitempty"`
+	TelegramSyncCursor     int                      `json:"telegram_sync_cursor,omitempty"`
+	TelegramSyncSeeded     bool                     `json:"telegram_sync_seeded,omitempty"`
+	Feeds                  []feedSettings           `json:"feeds,omitempty"`
+	FeedsSeeded            bool                     `json:"feeds_seeded,omitempty"`
+	RSSPollIntervalMinutes int                      `json:"rss_poll_interval_minutes,omitempty"`
+	YouTubeCustomClientID  string                   `json:"youtube_custom_client_id,omitempty"`
+	YouTubeLikedChosen     bool                     `json:"youtube_liked_chosen,omitempty"`
+	YouTubeLiked           bool                     `json:"youtube_liked,omitempty"`
+	YouTubePlaylists       []youtubePlaylistSetting `json:"youtube_playlists,omitempty"`
 }
 
 func feedSettingsFromSource(f rss.Feed) feedSettings {
@@ -147,6 +158,7 @@ func (a *app) openSettings() {
 	a.settingsOpen.Set(true)
 	a.refreshTokenState()
 	a.refreshTelegramState()
+	a.refreshYouTubeState()
 }
 
 func (a *app) closeSettings() {

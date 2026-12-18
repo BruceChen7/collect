@@ -23,10 +23,12 @@ type Props struct {
 	BusyRaindrop     func() bool
 	BusyRSS          func() bool
 	BusyTelegram     func() bool
+	BusyYouTube      func() bool
 	TelegramLoggedIn func() bool
 	OnSyncRaindrop   func()
 	OnSyncRSS        func()
 	OnSyncTelegram   func()
+	OnSyncYouTube    func()
 	OnSettings       func()
 }
 
@@ -81,6 +83,9 @@ func View(cx *core.Scope, p Props) core.Node {
 				Busy: func() bool { return p.BusyTelegram() }, BusyLabel: "正在同步 Telegram",
 				OnPress: p.OnSyncTelegram, Style: core.Style{Width: core.Pct(100)},
 			},
+			ui.Button{Text: "同步 YouTube", Variant: ui.ButtonSecondary, Icon: kit.YouTubeIcon, TestID: "syncYouTubeBtn",
+				Busy: func() bool { return p.BusyYouTube() }, BusyLabel: "正在同步 YouTube",
+				OnPress: p.OnSyncYouTube, Style: core.Style{Width: core.Pct(100)}},
 			core.View{Style: core.Style{Height: core.Pt(8)}},
 			ui.Button{Text: "设置", Variant: ui.ButtonSecondary, Icon: lucide.Settings, TestID: "settingsButton",
 				OnPress: p.OnSettings, Style: core.Style{Width: core.Pct(100)}},

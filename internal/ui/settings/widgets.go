@@ -78,6 +78,15 @@ func (pg page) iconButton(b ui.IconButton) ui.IconButton {
 	return b
 }
 
+func (pg page) checkbox(cb ui.Checkbox) ui.Checkbox {
+	height := desktopControlHeight
+	if pg.compact {
+		height = mobileControlHeight
+	}
+	cb.Style = cb.Style.Merge(core.Style{MinHeight: core.Pt(height), Width: core.Pct(100)})
+	return cb
+}
+
 func (pg page) focusHandlers() (func(), func()) {
 	return func() { pg.p.SetEditing(true) }, func() { pg.p.SetEditing(false) }
 }
@@ -296,10 +305,9 @@ func feedInitial(title, rawURL string) func() string {
 	}
 }
 
-func tokenStatePill(cx *core.Scope, pg page) core.Node {
-	accent := func() bool { return pg.p.Token.View().PillTone == TokenToneAccent }
-	danger := func() bool { return pg.p.Token.View().PillTone == TokenToneDanger }
-	label := func() string { return pg.p.Token.View().PillLabel }
+func statePill(cx *core.Scope, label func() string, tone func() TokenTone) core.Node {
+	accent := func() bool { return tone() == TokenToneAccent }
+	danger := func() bool { return tone() == TokenToneDanger }
 	return core.View{
 		StyleFunc: func() core.Style {
 			c := ui.ColorsOf(cx)
@@ -331,6 +339,13 @@ func tokenStatePill(cx *core.Scope, pg page) core.Node {
 			}),
 		},
 	}
+}
+
+func tokenStatePill(cx *core.Scope, pg page) core.Node {
+	return statePill(cx,
+		func() string { return pg.p.Token.View().PillLabel },
+		func() TokenTone { return pg.p.Token.View().PillTone },
+	)
 }
 
 func tokenRailStatus(pg page) string {

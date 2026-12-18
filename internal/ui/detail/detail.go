@@ -163,7 +163,7 @@ func View(cx *core.Scope, p Props) core.Node {
 	}
 }
 
-func mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
+func mediaPreview(cx *core.Scope, p Props, sel func() *model.Item) core.Node {
 	return core.Dynamic(func(*core.Scope) core.Node {
 		it := sel()
 		if it == nil {
@@ -180,13 +180,26 @@ func mediaPreview(cx *core.Scope, sel func() *model.Item) core.Node {
 			}
 		}
 		var ratio float32
-		if m := it.Media[0]; m.Width > 0 && m.Height > 0 {
+		if it.Source == model.SourceYouTube {
+			ratio = 16.0 / 9.0
+		} else if m := it.Media[0]; m.Width > 0 && m.Height > 0 {
 			ratio = float32(m.Width) / float32(m.Height)
 		}
-		return ui.Image{
+		img := ui.Image{
 			Source: core.Src(src), TestID: "itemImage", Label: it.Title, AspectRatio: ratio,
 			Style: core.Style{Width: core.Pct(100)},
 		}
+		if it.Source == model.SourceYouTube {
+			return core.View{
+				TestID:   "youtubeCoverLink",
+				Role:     core.RoleButton,
+				Label:    "在 YouTube 打开",
+				OnPress:  func(core.PressEvent) { p.OnOpenOriginal() },
+				Style:    core.Style{CornerRadius: 10, Overflow: core.Hidden},
+				Children: []core.Node{img},
+			}
+		}
+		return img
 	})
 }
 
@@ -305,8 +318,16 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		return kit.DetailParagraphs(it.Title, it.URL, it.Body)
 	}
 
+	isYouTube := func() bool {
+		it := sel()
+		return it != nil && it.Source == model.SourceYouTube
+	}
 	nodes := detailHeaderNodes(cx, p)
 	nodes = append(nodes,
+		core.Show{
+			When: isYouTube,
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
+		},
 		core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 			return core.Text{
 				ContentFunc: func() string { return item() },
@@ -323,7 +344,10 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 			},
 		},
 
-		mediaPreview(cx, sel),
+		core.Show{
+			When: func() bool { return !isYouTube() },
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
+		},
 
 		// media summary (thumbnail-first policy: local file arrives only after download)
 		core.Show{
