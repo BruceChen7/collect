@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
 		autoRSSOnLaunch = false
 		autoYouTubeSyncOnLaunch = false
+		autoStateSyncOnLaunch = false
 		fetchRSSArticle = func(context.Context, string) (rss.ExtractedArticle, error) {
 			return rss.ExtractedArticle{}, errors.New("rss article fetch disabled in tests")
 		}
@@ -392,6 +393,10 @@ func TestSettingsTabKeyboardNavigation(t *testing.T) {
 	app.Key("down")
 	waitText(t, app, "定时轮询")
 	app.Key("down")
+	waitText(t, app, "在线升级")
+	app.Key("down")
+	waitText(t, app, "Worker 地址")
+	app.Key("up")
 	waitText(t, app, "在线升级")
 	app.Key("up")
 	waitText(t, app, "定时轮询")

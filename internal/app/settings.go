@@ -36,6 +36,7 @@ type settings struct {
 	Feeds                  []feedSettings           `json:"feeds,omitempty"`
 	FeedsSeeded            bool                     `json:"feeds_seeded,omitempty"`
 	RSSPollIntervalMinutes int                      `json:"rss_poll_interval_minutes,omitempty"`
+	SyncWorkerURL          string                   `json:"sync_worker_url,omitempty"`
 	YouTubeCustomClientID  string                   `json:"youtube_custom_client_id,omitempty"`
 	YouTubeLikedChosen     bool                     `json:"youtube_liked_chosen,omitempty"`
 	YouTubeLiked           bool                     `json:"youtube_liked,omitempty"`
@@ -156,9 +157,12 @@ func (a *app) openSettings() {
 		a.settingsPane.Set(settingsui.PaneOverview)
 	}
 	a.settingsOpen.Set(true)
+	a.syncURLDraft.Set(a.cfg.SyncWorkerURL)
+	a.syncKeyDraft.Set("")
 	a.refreshTokenState()
 	a.refreshTelegramState()
 	a.refreshYouTubeState()
+	a.refreshSyncState()
 }
 
 func (a *app) closeSettings() {
@@ -168,6 +172,7 @@ func (a *app) closeSettings() {
 	a.tgPassDraft.Set("")
 	a.rssURLDraft.Set("")
 	a.rssTitleDraft.Set("")
+	a.syncKeyDraft.Set("")
 	a.editing.Set(false)
 	a.settingsOpen.Set(false)
 }

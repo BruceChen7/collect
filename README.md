@@ -24,6 +24,15 @@ mise exec -- nsgo build -target macos_arm64,android_arm64
 - **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码）。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情（原图按需，缓存到 DataDir 的 `media/`，本地已有缓存会自动复用）；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
 - **YouTube**：官方 YouTube Data API v3 + Google OAuth「桌面应用」客户端（Authorization Code + PKCE，本机 `127.0.0.1` 随机端口回环回调 + 系统浏览器，只读 `youtube.readonly`；不用内嵌 WebView）。默认走内置客户端：发布构建用环境变量 `COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`（或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`）经 `-ldflags "-X collect/internal/app.builtinYouTubeClientID=… -X collect/internal/app.builtinYouTubeClientSecret=…"` 注入（`make release` 自动透传，缺失即失败；本地开发也可直接用同名环境变量）。未注入内置客户端的包（如 `nsgo build` / `make package`）也可以直接用：设置页会自动展开「使用自己的 OAuth 客户端」表单，填自己的 Google Cloud「桌面应用」客户端即可（**必须是「桌面应用」类型**，Web 应用类型不支持随机端口回环）；已注入内置客户端时该表单收在「高级：使用自己的 OAuth 客户端」折叠区，可填自己的 client 覆盖内置的。在「设置 → YouTube」点「连接 YouTube」在浏览器授权，首次会看到「Google 未验证此应用」提示，点「高级 → 继续」即可；refresh token 存钥匙串（`cx.Secrets()`），access token 只在内存。只同步「点赞视频」与勾选的自建播放列表（稍后观看 Watch Later 不在官方 API 开放范围，无法同步）：连接后自动补一次，之后启动 App 自动补一次、侧栏「同步 YouTube」随时手动同步（刷新全部/下拉刷新也包含已连接的 YouTube）；条目以 `videoId` 去重，保留所在列表标签，详情页以 16:9 大封面展示、点封面或「打开原文」跳 YouTube。授权过期/撤销（`invalid_grant`）时提示重新连接，已入库条目保留；断开连接只清凭据、保留条目。
 
+## 多端同步（可选）
+
+只同步本地用户状态：星标、已读、删除墓碑；每台设备仍各自连接来源拉取条目，正文/媒体/全文/设置/来源凭据都不同步。通道使用你自己的 Cloudflare 免费账号：Worker + D1 追加加密操作日志（不用 KV/R2/Durable Objects），部署步骤与接口见 `cloudflare/sync-worker/README.md`。
+
+- App「设置 → 多端同步」填 Worker 地址与同步密钥（32 字节 Base64，两台设备填同一个）：密钥存系统钥匙串，`HKDF-SHA256` 派生 `auth`（Worker 鉴权；Worker 只存其 SHA-256 哈希）与 `enc`（AES-256-GCM，永不上传）；D1 里只有随机 device id、序号、nonce 与密文。
+- 同步时机：启动 App、回到前台、手动「立即同步」。本地改动先记 pending，下次同步先 pull 远端增量、合并后再 push 本地变更；首次同步上传当前全量状态快照，批次 `seq` 幂等，网络失败保留 pending 下次重试。
+- 合并规则：已读 OR（单调）；星标按 `starredAt` 后写胜出，同时间/真并发 true 胜（OR 兜底）；删除墓碑优先且永久，来源再次拉到同 key 不复活；状态与条目解耦，远端状态先于条目到达时暂存，条目入库时再套用。
+- 清除同步配置会删除钥匙串密钥并重置本地同步设备 ID / 游标 / 首次快照标记（本地状态保留），下次需重新生成密钥并两端重配。
+
 ## 在线升级
 
 更新走 NSGo 内置 `updater` 的 direct 通道：macOS 由 Sparkle 检查、验签、安装并重启（默认应用菜单带 `Check for Updates…`）；Android 由 NSGo 下载、校验 SHA-256 与 Ed25519 签名后交给系统安装器确认。`nsgo.yaml` 配置了 `release.github: BruceChen7/collect` 与 `updates`（Ed25519 公钥、`automatic: true`、`interval: 24h`），feed 默认是 `https://github.com/BruceChen7/collect/releases/latest/download/`；GitHub 访问不稳定时可把 `updates.feed` 切到同结构的 HTTPS 镜像，无需改 app。私钥只存本地 gitignored `.pi/secrets/nsgo-updates-key` 或环境变量 `NSGO_UPDATES_KEY`，不提交到仓库。设置页「更新」分区展示当前版本、检查更新、自动检查开关、可用版本说明与下载/安装状态；开发版本或分发渠道安装只展示原因，不发起更新。
@@ -51,7 +60,7 @@ mise exec -- scripts/verify-release.sh X.Y.Z
 
 - Telegram 直连为「补齐」模式（gotd）：登录后打开 App 自动补一次、点同步增量补齐，非后台实时推送；仅支持手机验证码 + 两步密码登录（QR 登录未做）；媒体缩略图自动下载内联预览，原图按需；
 - RSS 全文抽取只对仅提供摘要/元信息的条目在后台补抓（启动/同步时逐批补齐，失败保留摘要）；WebView 富文本正文保留静态 HTML、图片、链接与表格，依赖运行时脚本的 MathJax/KaTeX 或原站交互仍需打开原文；定时轮询默认关闭，在设置里填分钟数开启，后台仍受系统电池策略限制；
-- 多设备同步未做（每台设备各自从来源拉取，本地状态不同步）；
+- 多设备同步只同步本地状态（见「多端同步」）：不定时轮询、不做实时推送、不恢复已删除条目，同步密钥丢失需清空重配；
 - Raindrop token 默认走设置页存 `cx.Secrets()`（系统钥匙串），环境变量 `RAINDROP_TOKEN` 仅作开发覆盖；平台无安全存储时会在设置页明示；
 - YouTube 只同步「点赞视频」与自选的自建播放列表（稍后观看 / 观看历史官方 API 不提供，不做 cookie 抓取）；不做 Google 应用验证（未验证客户端首次授权需点过「未验证应用」警告；OAuth 同意屏幕需发布为「生产」，测试态 refresh token 7 天过期）；内置客户端配额为应用级共享（10k units/天），个人使用足够；未注入内置客户端的包需使用者在设置里自填「桌面应用」OAuth 客户端；
 - X 收藏不在范围（Telegram Saved 里的 X 链接仍会抓取公开预览）。

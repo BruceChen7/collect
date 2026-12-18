@@ -98,6 +98,11 @@ type app struct {
 	ytSyncSeq           int
 	ytPrevStatus        string
 	ytAutoSynced        bool
+	syncView            *core.Signal[syncView]
+	syncURLDraft        *core.Signal[string]
+	syncKeyDraft        *core.Signal[string]
+	syncSeq             int
+	syncAutoTried       bool
 	searchRef           *core.Ref
 	compact             *core.Memo[bool]
 	filtered            *core.Memo[[]model.Item]
@@ -215,6 +220,9 @@ func Root(cx *core.Scope) core.Node {
 	a.ytEditingCustom = core.NewSignal(cx, false)
 	a.ytCustomIDDraft = core.NewSignal(cx, "")
 	a.ytCustomSecretDraft = core.NewSignal(cx, "")
+	a.syncView = core.NewSignalFunc(cx, syncView{Pending: len(st.SyncPending()), LastSync: st.SyncLastSyncAt()}, func(_, _ syncView) bool { return false })
+	a.syncURLDraft = core.NewSignal(cx, a.cfg.SyncWorkerURL)
+	a.syncKeyDraft = core.NewSignal(cx, "")
 	feedbackMsg := ""
 	if loadErr != nil {
 		feedbackMsg = "设置文件加载失败：" + loadErr.Error() + "，已按默认设置继续。"
@@ -287,6 +295,16 @@ func Root(cx *core.Scope) core.Node {
 	a.refreshTokenState()
 	a.refreshTelegramState()
 	a.refreshYouTubeState()
+	a.refreshSyncState()
+	prevLifecycle := a.cx.Env().Lifecycle()
+	a.cx.Effect(func() {
+		lc := a.cx.Env().Lifecycle()
+		prev := prevLifecycle
+		prevLifecycle = lc
+		if lc == core.LifecycleActive && prev != core.LifecycleActive {
+			a.onSyncForeground()
+		}
+	})
 	a.startXPreviewEnrichment()
 	a.startRSSEnrichment()
 	if it := a.selected.Get(); it != nil {
