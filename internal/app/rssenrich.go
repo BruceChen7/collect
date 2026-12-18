@@ -65,8 +65,15 @@ func (a *app) startRSSEnrichment() {
 			}
 			return rss.ApplyExtracted(it, extracted)
 		},
-		func(updated model.Item) bool {
-			return a.st.SetExtractedText(updated.Key(), updated.URL, updated.Body, updated.ExtractedHTML, updated.FullText, updated.FullTextChecked, updated.HTMLChecked)
+		func(it model.Item) bool { return it.Key() == selectedKey },
+		func(updated []model.Item) int {
+			changed := 0
+			for _, it := range updated {
+				if a.st.SetExtractedText(it.Key(), it.URL, it.Body, it.ExtractedHTML, it.FullText, it.FullTextChecked, it.HTMLChecked) {
+					changed++
+				}
+			}
+			return changed
 		},
 		func() {
 			a.rssEnrichBusy = false

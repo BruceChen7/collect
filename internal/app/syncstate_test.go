@@ -292,17 +292,18 @@ func TestSyncManualPullsRemoteStateAndPushesLocalOps(t *testing.T) {
 	if !found {
 		t.Fatalf("posted ops missing local star: %+v", payload)
 	}
-	raw, err := os.ReadFile(filepath.Join(dataDir, "items.sync.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored map[string]any
-	if err := json.Unmarshal(raw, &stored); err != nil {
-		t.Fatal(err)
-	}
-	if _, hasPending := stored["pending"]; hasPending {
-		t.Fatalf("pending should be cleared after sync: %s", raw)
-	}
+	app.WaitUntil(3*time.Second, func() bool {
+		raw, err := os.ReadFile(filepath.Join(dataDir, "items.sync.json"))
+		if err != nil {
+			return false
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return false
+		}
+		_, hasPending := stored["pending"]
+		return !hasPending
+	})
 	if worker.batches()[0].DeviceID != "other-device" {
 		t.Fatal("seed batch missing")
 	}

@@ -275,10 +275,12 @@ func (a *app) syncTelegramLive() bool {
 	}
 	go func() {
 		items, newCursor, err := a.fetchTelegramCatchUp(ctx, apiID, sessionPath, cursor.watermark())
+		added := 0
+		if len(items) > 0 {
+			added = a.st.Upsert(items)
+		}
 		cx.Post(func() {
-			added := 0
 			if len(items) > 0 {
-				added = a.st.Upsert(items)
 				a.refresh()
 			}
 			switch {

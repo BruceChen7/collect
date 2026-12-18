@@ -3,7 +3,6 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -74,7 +73,7 @@ func (s *Store) seedSyncLocked() error {
 		}
 	}
 	s.syncState.Seeded = true
-	return s.saveSyncLocked()
+	return saveSyncFile(s.path, s.syncState)
 }
 
 func (s *Store) recordLocalOpLocked(op syncstate.Op) {
@@ -87,15 +86,25 @@ func (s *Store) recordLocalOpLocked(op syncstate.Op) {
 	s.syncState.Pending = append(s.syncState.Pending, op)
 }
 
-func (s *Store) saveSyncLocked() error {
-	if s.path == "" {
+func (s *Store) cloneSyncStateLocked() syncData {
+	cp := s.syncState
+	cp.States = make(map[string]syncstate.ItemState, len(s.syncState.States))
+	for k, v := range s.syncState.States {
+		cp.States[k] = v
+	}
+	cp.Pending = append([]syncstate.Op(nil), s.syncState.Pending...)
+	return cp
+}
+
+func saveSyncFile(path string, state syncData) error {
+	if path == "" {
 		return nil
 	}
-	data, err := json.MarshalIndent(s.syncState, "", "  ")
+	data, err := encodeJSON(state)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(syncPath(s.path), data)
+	return writeFileAtomic(syncPath(path), data)
 }
 
 func (s *Store) SyncDeviceID() (string, error) {
@@ -109,9 +118,7 @@ func (s *Store) SyncDeviceID() (string, error) {
 		return "", err
 	}
 	s.syncState.DeviceID = hex.EncodeToString(b)
-	if err := s.saveSyncLocked(); err != nil {
-		return "", err
-	}
+	s.markDirtyLocked(dirtySync)
 	return s.syncState.DeviceID, nil
 }
 
@@ -159,7 +166,8 @@ func (s *Store) MarkSyncBootstrapped() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncState.Bootstrapped = true
-	return s.saveSyncLocked()
+	s.markDirtyLocked(dirtySync)
+	return nil
 }
 
 func (s *Store) AckSyncPending(n int) error {
@@ -173,7 +181,8 @@ func (s *Store) AckSyncPending(n int) error {
 	} else {
 		s.syncState.Pending = append([]syncstate.Op(nil), s.syncState.Pending[n:]...)
 	}
-	return s.saveSyncLocked()
+	s.markDirtyLocked(dirtySync)
+	return nil
 }
 
 func (s *Store) AdvanceSyncPushSeq(seq int64) error {
@@ -181,8 +190,9 @@ func (s *Store) AdvanceSyncPushSeq(seq int64) error {
 	defer s.mu.Unlock()
 	if seq > s.syncState.PushSeq {
 		s.syncState.PushSeq = seq
+		s.markDirtyLocked(dirtySync)
 	}
-	return s.saveSyncLocked()
+	return nil
 }
 
 func (s *Store) SetSyncProgress(cursor int64, at time.Time) error {
@@ -192,7 +202,8 @@ func (s *Store) SetSyncProgress(cursor int64, at time.Time) error {
 		s.syncState.PullCursor = cursor
 	}
 	s.syncState.LastSyncAt = at
-	return s.saveSyncLocked()
+	s.markDirtyLocked(dirtySync)
+	return nil
 }
 
 func (s *Store) ResetSyncLink() error {
@@ -203,7 +214,8 @@ func (s *Store) ResetSyncLink() error {
 	s.syncState.PullCursor = 0
 	s.syncState.LastSyncAt = time.Time{}
 	s.syncState.Bootstrapped = false
-	return s.saveSyncLocked()
+	s.markDirtyLocked(dirtySync)
+	return nil
 }
 
 func (s *Store) ApplyRemoteOps(ops []syncstate.Op) bool {
@@ -253,14 +265,18 @@ func (s *Store) ApplyRemoteOps(ops []syncstate.Op) bool {
 			}
 		}
 	}
+	kind := dirtyKind(0)
 	if itemsChanged {
-		_ = s.saveLocked()
+		kind |= dirtyItems
 	}
 	if deletedChanged {
-		_ = s.saveDeletedLocked()
+		kind |= dirtyDeleted
 	}
 	if stateChanged || itemsChanged || deletedChanged {
-		_ = s.saveSyncLocked()
+		kind |= dirtySync
+	}
+	if kind != 0 {
+		s.markDirtyLocked(kind)
 	}
 	return itemsChanged || deletedChanged
 }

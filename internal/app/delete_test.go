@@ -134,13 +134,14 @@ func TestDeleteTelegramRemoteSuccessRemovesLocalAndThumb(t *testing.T) {
 	if len(ids) != 1 || ids[0] != 401 {
 		t.Fatalf("delete ids = %v, want [401]", ids)
 	}
-	st, err := store.Open(filepath.Join(dataDir, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items := st.Items(); len(items) != 0 {
-		t.Fatalf("store items after delete = %+v", items)
-	}
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		return len(st.Items()) == 0
+	})
 	if _, err := os.Stat(filepath.Join(dataDir, "media", "telegram-401.jpg")); !os.IsNotExist(err) {
 		t.Fatalf("cached thumb still exists: %v", err)
 	}
@@ -218,13 +219,14 @@ func TestDeleteTelegramLocalOnlyDoesNotCallRemote(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("remote delete called %d times, want 0", calls.Load())
 	}
-	st, err := store.Open(filepath.Join(dataDir, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items := st.Items(); len(items) != 0 {
-		t.Fatalf("store items after local delete = %+v", items)
-	}
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		return len(st.Items()) == 0
+	})
 	if _, err := os.Stat(filepath.Join(dataDir, "media", "telegram-404.jpg")); !os.IsNotExist(err) {
 		t.Fatalf("cached thumb still exists after local delete: %v", err)
 	}
@@ -240,6 +242,7 @@ func TestDeleteTelegramWithoutLoginOnlyOffersLocal(t *testing.T) {
 				Title: "TG 未登录删除条目", Body: "tg body", Unread: true,
 				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 			}})
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
 		return Root(cx)
@@ -282,6 +285,7 @@ func TestDeleteNonTelegramMobileCancelAndConfirm(t *testing.T) {
 					SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 				},
 			})
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
 		return Root(cx)
@@ -317,14 +321,15 @@ func TestDeleteNonTelegramMobileCancelAndConfirm(t *testing.T) {
 	app.Press("id:deleteConfirm")
 	waitText(t, app, "保留条目")
 	waitText(t, app, "keep-1")
-	st, err = store.Open(filepath.Join(dataDir, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := st.Items()
-	if len(items) != 1 || items[0].ExternalID != "keep-1" {
-		t.Fatalf("store items after confirm = %+v", items)
-	}
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		items := st.Items()
+		return len(items) == 1 && items[0].ExternalID == "keep-1"
+	})
 }
 
 func TestShouldSeedDemoItems(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,13 +47,16 @@ func (a *app) syncRaindrop() {
 			return
 		}
 		items, err := (&raindrop.Raindrop{Token: token}).Sync(context.Background())
+		added := 0
+		if err == nil {
+			added = a.st.Upsert(items)
+		}
 		cx.Post(func() {
 			a.busyRaindrop.Set(false)
 			if err != nil {
 				a.setStatus("Raindrop 同步失败：" + err.Error())
 				return
 			}
-			added := a.st.Upsert(items)
 			a.refresh()
 			a.setStatus(fmt.Sprintf("Raindrop 同步完成：共 %d 条，新增 %d 条。", len(items), added))
 		})
@@ -67,6 +71,68 @@ var defaultFeeds = []rss.Feed{
 type feedValidators struct {
 	etag         string
 	lastModified string
+}
+
+const (
+	rssFetchWorkers = 8
+	rssFeedTimeout  = 45 * time.Second
+)
+
+type rssFeedResult struct {
+	items     []model.Item
+	validator feedValidators
+	ok        bool
+	err       error
+}
+
+func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]feedValidators, int, error) {
+	results := make([]rssFeedResult, len(snapshot))
+	jobs := make(chan int, len(snapshot))
+	for i := range snapshot {
+		jobs <- i
+	}
+	close(jobs)
+	workers := rssFetchWorkers
+	if workers > len(snapshot) {
+		workers = len(snapshot)
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				state := sourceFeedFromSettings(snapshot[i])
+				ctx, cancel := context.WithTimeout(context.Background(), rssFeedTimeout)
+				items, err := adapter.Fetch(ctx, &state)
+				cancel()
+				if err != nil {
+					results[i].err = err
+					continue
+				}
+				results[i].items = items
+				results[i].validator = feedValidators{etag: state.ETag, lastModified: state.LastModified}
+				results[i].ok = true
+			}
+		}()
+	}
+	wg.Wait()
+	var all []model.Item
+	validators := make(map[string]feedValidators, len(snapshot))
+	failures := 0
+	var firstErr error
+	for i, res := range results {
+		if !res.ok {
+			failures++
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			continue
+		}
+		validators[snapshot[i].URL] = res.validator
+		all = append(all, res.items...)
+	}
+	return all, validators, failures, firstErr
 }
 
 func rssPollDue(last time.Time, intervalMinutes int, now time.Time) bool {
@@ -122,25 +188,7 @@ func (a *app) syncRSS(auto bool) {
 	cx := a.cx
 	go func() {
 		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
-		var all []model.Item
-		var firstErr error
-		failures := 0
-		validators := map[string]feedValidators{}
-		for _, f := range snapshot {
-			state := sourceFeedFromSettings(f)
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			items, err := adapter.Fetch(ctx, &state)
-			cancel()
-			if err != nil {
-				failures++
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			validators[f.URL] = feedValidators{etag: state.ETag, lastModified: state.LastModified}
-			all = append(all, items...)
-		}
+		all, validators, failures, firstErr := fetchRSSFeeds(adapter, snapshot)
 		cx.Post(func() {
 			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
 				a.setRSSBusy(false)
@@ -224,7 +272,11 @@ func (a *app) importTelegramFile(path string, onSuccess func(string)) {
 	cx := a.cx
 	go func() {
 		items, err := (telegram.TelegramImport{Path: path}).Import(context.Background())
-		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
+		added := 0
+		if err == nil {
+			added = a.st.Upsert(items)
+		}
+		cx.Post(func() { a.finishTelegramImport(items, added, err, onSuccess) })
 	}()
 }
 
@@ -238,18 +290,21 @@ func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
 	cx := a.cx
 	go func() {
 		items, err := telegram.ParseTelegramExport(data)
-		cx.Post(func() { a.finishTelegramImport(items, err, onSuccess) })
+		added := 0
+		if err == nil {
+			added = a.st.Upsert(items)
+		}
+		cx.Post(func() { a.finishTelegramImport(items, added, err, onSuccess) })
 	}()
 }
 
-func (a *app) finishTelegramImport(items []model.Item, err error, onSuccess func(string)) {
+func (a *app) finishTelegramImport(items []model.Item, added int, err error, onSuccess func(string)) {
 	a.busyTelegram.Set(false)
 	a.refreshTelegramState()
 	if err != nil {
 		a.setFeedback("Telegram 导入失败：" + err.Error())
 		return
 	}
-	added := a.st.Upsert(items)
 	a.refresh()
 	a.startXPreviewEnrichment()
 	msg := fmt.Sprintf("Telegram 导入完成：共 %d 条，新增 %d 条。", len(items), added)
