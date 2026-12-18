@@ -1,6 +1,6 @@
 name: collect
 id: dev.nsgo.collect
-version: 0.1.9
+version: 0.1.10
 
 release:
   github: BruceChen7/collect
