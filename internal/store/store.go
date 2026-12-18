@@ -13,23 +13,26 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"collect/internal/model"
+	"collect/internal/syncstate"
 )
 
 // Store is a goroutine-safe item collection backed by one JSON file.
 // A nil path keeps everything in memory (tests, previews).
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	items   []model.Item
-	index   map[string]int // Key -> position in items
-	deleted map[string]bool
+	mu        sync.Mutex
+	path      string
+	items     []model.Item
+	index     map[string]int // Key -> position in items
+	deleted   map[string]bool
+	syncState syncData
 }
 
 // Open loads the file at path if present; a missing file starts empty.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}}
+	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
 	if path == "" {
 		return s, nil
 	}
@@ -57,6 +60,23 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
+	if path != "" {
+		syncData, err := os.ReadFile(syncPath(path))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if len(syncData) > 0 {
+			if err := json.Unmarshal(syncData, &s.syncState); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if s.syncState.States == nil {
+		s.syncState.States = map[string]syncstate.ItemState{}
+	}
+	if err := s.seedSyncLocked(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -82,9 +102,14 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		if s.deleted[it.Key()] {
 			continue
 		}
+		st, hasState := s.syncState.States[it.Key()]
 		if pos, ok := s.index[it.Key()]; ok {
 			old := s.items[pos]
-			it.Starred, it.Unread = old.Starred, old.Unread
+			if hasState {
+				it.Starred, it.Unread = st.Starred, !st.Read
+			} else {
+				it.Starred, it.Unread = old.Starred, old.Unread
+			}
 			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) {
 				if !it.FullText {
 					if old.FullText {
@@ -112,6 +137,9 @@ func (s *Store) Upsert(incoming []model.Item) int {
 			s.items[pos] = it
 			continue
 		}
+		if hasState {
+			it.Starred, it.Unread = st.Starred, !st.Read
+		}
 		s.index[it.Key()] = len(s.items)
 		s.items = append(s.items, it)
 		added++
@@ -129,8 +157,15 @@ func (s *Store) ToggleStar(key string) bool {
 		return false
 	}
 	s.items[pos].Starred = !s.items[pos].Starred
+	starred := s.items[pos].Starred
+	kind := syncstate.OpUnstar
+	if starred {
+		kind = syncstate.OpStar
+	}
+	s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: kind, At: time.Now().UnixMilli()})
 	_ = s.saveLocked()
-	return s.items[pos].Starred
+	_ = s.saveSyncLocked()
+	return starred
 }
 
 // DeleteItem removes the item at key and persists, reporting what was removed.
@@ -152,8 +187,10 @@ func (s *Store) DeleteItem(key string) (model.Item, bool) {
 		s.deleted = map[string]bool{}
 	}
 	s.deleted[key] = true
+	s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: syncstate.OpDelete, At: time.Now().UnixMilli()})
 	_ = s.saveLocked()
 	_ = s.saveDeletedLocked()
+	_ = s.saveSyncLocked()
 	return removed, true
 }
 
@@ -268,13 +305,17 @@ func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
 }
 
 // MarkRead clears the unread flag; opening an item counts as reading it.
-func (s *Store) MarkRead(key string) {
+func (s *Store) MarkRead(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pos, ok := s.index[key]; ok && s.items[pos].Unread {
 		s.items[pos].Unread = false
+		s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: syncstate.OpRead, At: time.Now().UnixMilli()})
 		_ = s.saveLocked()
+		_ = s.saveSyncLocked()
+		return true
 	}
+	return false
 }
 
 func deletedPath(path string) string {

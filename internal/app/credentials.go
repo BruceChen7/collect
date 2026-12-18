@@ -14,6 +14,7 @@ const secretRaindropToken = "raindrop_token"
 const (
 	secretYouTubeRefreshToken       = "youtube_refresh_token"
 	secretYouTubeCustomClientSecret = "youtube_custom_client_secret"
+	secretSyncKey                   = "sync_key"
 )
 
 const (

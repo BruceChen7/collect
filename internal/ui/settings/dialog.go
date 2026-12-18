@@ -142,6 +142,33 @@ type YouTubeProps struct {
 	OnClearCustom        func()
 }
 
+type SyncView struct {
+	StatusText string
+	RailStatus string
+	PillLabel  string
+	PillTone   TokenTone
+	Busy       bool
+	Configured bool
+	HasKey     bool
+	HasURL     bool
+	Pending    int
+	Hash       string
+}
+
+type SyncProps struct {
+	View          func() SyncView
+	URLDraft      func() string
+	SetURLDraft   func(string)
+	KeyDraft      func() string
+	SetKeyDraft   func(string)
+	OnSave        func()
+	OnGenerateKey func()
+	OnCopyKey     func()
+	OnCopyHash    func()
+	OnSyncNow     func()
+	OnClear       func()
+}
+
 type Props struct {
 	Open         func() bool
 	OnOpenChange func(bool, base.Reason)
@@ -155,6 +182,7 @@ type Props struct {
 	Token        TokenProps
 	Telegram     TelegramProps
 	YouTube      YouTubeProps
+	Sync         SyncProps
 	RSS          RSSProps
 	Update       UpdateProps
 }
@@ -166,6 +194,7 @@ const (
 	PaneYouTube  = "youtube"
 	PaneRSS      = "rss"
 	PaneUpdate   = "update"
+	PaneSync     = "sync"
 
 	// Style.Merge skips zero values, so tiny positive top radii override
 	// the bottom sheet's default rounded corners on a full-screen mobile dialog.
@@ -237,6 +266,7 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 		PaneYouTube:  {},
 		PaneRSS:      {},
 		PaneUpdate:   {},
+		PaneSync:     {},
 	}
 	return row(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 		rail(cx, pg, refs),
@@ -276,6 +306,9 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 						}},
 						core.Show{When: func() bool { return pane() == PaneUpdate }, Then: func(cx *core.Scope) core.Node {
 							return desktopPane(cx, pg, iconTile(cx, lucide.RefreshCw, 38), "更新", updateDesc, PaneUpdate, updateBody(cx, pg))
+						}},
+						core.Show{When: func() bool { return pane() == PaneSync }, Then: func(cx *core.Scope) core.Node {
+							return desktopPane(cx, pg, iconTile(cx, lucide.Cloud, 38), "多端同步", syncDesc, PaneSync, syncBody(cx, pg))
 						}},
 					},
 				},
@@ -328,6 +361,7 @@ func rail(cx *core.Scope, pg page, refs map[string]*core.Ref) core.Node {
 					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceYouTube, 28), PaneYouTube, "YouTube", func() string { return youtubeRailStatus(pg) }),
 					railItem(cx, pg, refs, kit.SourceTile(cx, model.SourceRSS, 28), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
 					railItem(cx, pg, refs, iconTile(cx, lucide.RefreshCw, 28), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
+					railItem(cx, pg, refs, iconTile(cx, lucide.Cloud, 28), PaneSync, "多端同步", func() string { return syncRailStatus(pg) }),
 				},
 			},
 			spacer(),
@@ -354,7 +388,7 @@ func railItem(cx *core.Scope, pg page, refs map[string]*core.Ref, tile core.Node
 	}
 	subText := pg.textf(sub, 11.5, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
 	subText.MaxLines = 1
-	order := []string{PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate}
+	order := []string{PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate, PaneSync}
 	return core.View{
 		TestID:    "settingsTab-" + key,
 		Ref:       refs[key],
@@ -426,7 +460,7 @@ func mobileShell(cx *core.Scope, p Props) core.Node {
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				switch pane := resolvePane(p.Pane(), true); pane {
-				case PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate:
+				case PaneRaindrop, PaneTelegram, PaneYouTube, PaneRSS, PaneUpdate, PaneSync:
 					return mobileDetail(cx, pg, pane)
 				default:
 					return mobileOverview(cx, pg)
@@ -461,6 +495,7 @@ func mobileOverview(cx *core.Scope, pg page) core.Node {
 					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceYouTube, 36), PaneYouTube, "YouTube", func() string { return youtubeRailStatus(pg) }),
 					mobileNavRow(cx, pg, kit.SourceTile(cx, model.SourceRSS, 36), PaneRSS, "RSS 订阅", func() string { return rssCountText(pg) }),
 					mobileNavRow(cx, pg, iconTile(cx, lucide.RefreshCw, 36), PaneUpdate, "更新", func() string { return updateRailStatus(pg) }),
+					mobileNavRow(cx, pg, iconTile(cx, lucide.Cloud, 36), PaneSync, "多端同步", func() string { return syncRailStatus(pg) }),
 				),
 				row(core.Style{AlignItems: core.AlignStart, Gap: 8, Padding: core.Edges{Top: 4, Right: 6, Left: 6}},
 					core.Icon{
@@ -524,6 +559,8 @@ func mobileDetail(cx *core.Scope, pg page, pane string) core.Node {
 		title, body = "RSS 订阅", rssBody(cx, pg)
 	case PaneUpdate:
 		title, body = "更新", updateBody(cx, pg)
+	case PaneSync:
+		title, body = "多端同步", syncBody(cx, pg)
 	}
 	return col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
 		row(core.Style{AlignItems: core.AlignCenter, Gap: 4, Padding: core.Edges{Top: 8, Right: 12, Bottom: 8, Left: 4}},
