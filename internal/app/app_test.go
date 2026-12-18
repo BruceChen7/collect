@@ -3359,6 +3359,94 @@ func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
 	}
 }
 
+func TestRSSDetailDoesNotReloadOnMarkReadStarOrUnrelatedEnrichment(t *testing.T) {
+	orig := fetchRSSArticle
+	extracted := "Second extracted body with enough linked text to replace the feed summary."
+	fetchRSSArticle = func(_ context.Context, rawURL string) (rss.ExtractedArticle, error) {
+		return rss.ExtractedArticle{Text: extracted, HTML: "<p>" + extracted + "</p>"}, nil
+	}
+	t.Cleanup(func() { fetchRSSArticle = orig })
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceRSS, ExternalID: "rich-selected", Kind: model.KindArticle,
+					Title: "Selected Rich Story", Body: "Selected summary",
+					ContentHTML: "<p>Selected rich body</p>", URL: "https://example.com/selected",
+					HTMLChecked: true, Unread: true,
+					SavedAt: time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC),
+				},
+				{
+					Source: model.SourceRSS, ExternalID: "summary-other", Kind: model.KindArticle,
+					Title: "Other Summary Story", Body: "Article URL: https://example.com/other",
+					URL: "https://example.com/other", Unread: true,
+					SavedAt: time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
+				},
+			})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, HasWebView: true}),
+	)
+	waitText(t, app, "Selected Rich Story")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:articleWebView") })
+	initial := app.Find("id:articleWebView")
+	webID := initial.ID
+	initialHTML := initial.Web.Source.HTML
+
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:" + extracted) })
+	app.Settle()
+	web := app.Find("id:articleWebView")
+	if web.ID != webID {
+		t.Fatalf("webview remounted after unrelated enrichment: id %v -> %v", webID, web.ID)
+	}
+	if web.Web.Source.HTML != initialHTML {
+		t.Fatal("webview source changed after unrelated enrichment")
+	}
+
+	app.Press("id:starToggle")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已星标") })
+	app.Settle()
+	web = app.Find("id:articleWebView")
+	if web.ID != webID || web.Web.Source.HTML != initialHTML {
+		t.Fatalf("webview reloaded after star toggle: id=%v", web.ID)
+	}
+
+	app.Press("id:items >> text:Selected Rich Story")
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		for _, it := range st.Items() {
+			if it.Key() == "rss:rich-selected" {
+				return !it.Unread
+			}
+		}
+		return false
+	})
+	app.Settle()
+	web = app.Find("id:articleWebView")
+	if web.ID != webID || web.Web.Source.HTML != initialHTML {
+		t.Fatalf("webview reloaded after mark read: id=%v", web.ID)
+	}
+
+	app.Press("id:items >> text:Other Summary Story")
+	app.WaitUntil(3*time.Second, func() bool {
+		return strings.Contains(app.Find("id:articleWebView").Web.Source.HTML, extracted)
+	})
+}
+
 func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	var dataDir string
 	root := func(cx *core.Scope) core.Node {

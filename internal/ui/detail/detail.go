@@ -144,18 +144,21 @@ func View(cx *core.Scope, p Props) core.Node {
 						core.View{StyleFunc: func() core.Style {
 							return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 						}},
-						core.Dynamic(func(*core.Scope) core.Node {
-							it := sel()
-							if it != nil && cx.Env().HasWebView() && richBodyHTML(it) != "" {
-								return richDetail(cx, p)
-							}
-							return core.Scroll{
-								Style: kit.FillStyle,
-								Children: []core.Node{
-									detailBody(cx, p),
-								},
-							}
-						}),
+						core.Show{
+							When: func() bool {
+								it := sel()
+								return it != nil && cx.Env().HasWebView() && richBodyHTML(it) != ""
+							},
+							Then: func(*core.Scope) core.Node { return richDetail(cx, p) },
+							Else: func(*core.Scope) core.Node {
+								return core.Scroll{
+									Style: kit.FillStyle,
+									Children: []core.Node{
+										detailBody(cx, p),
+									},
+								}
+							},
+						},
 					)
 				},
 			},

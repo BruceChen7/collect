@@ -4,11 +4,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -250,7 +252,7 @@ func Root(cx *core.Scope) core.Node {
 	a.filtered = core.NewMemoFunc(cx, func() []model.Item {
 		return filterItems(a.items.Get(), a.chip.Get(), a.query.Get())
 	}, func(_, _ []model.Item) bool { return false })
-	a.selected = core.NewMemo(cx, func() *model.Item {
+	a.selected = core.NewMemoFunc(cx, func() *model.Item {
 		key := a.sel.Get()
 		for _, it := range a.items.Get() {
 			if it.Key() == key {
@@ -263,7 +265,7 @@ func Root(cx *core.Scope) core.Node {
 			return &cp
 		}
 		return nil
-	})
+	}, sameSelectedItem)
 
 	cx.OnKey("j", func() {
 		if !a.editing.Get() {
@@ -412,6 +414,20 @@ func containsFold(haystack, lowerNeedle string, unicodeFold bool) bool {
 		}
 	}
 	return false
+}
+
+func sameSelectedItem(a, b *model.Item) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Source == b.Source && a.ExternalID == b.ExternalID && a.Kind == b.Kind &&
+		a.Title == b.Title && a.Body == b.Body && a.ContentHTML == b.ContentHTML &&
+		a.ExtractedHTML == b.ExtractedHTML && a.FullText == b.FullText &&
+		a.HTMLChecked == b.HTMLChecked && a.FullTextChecked == b.FullTextChecked &&
+		a.URL == b.URL && a.Author == b.Author && a.Container == b.Container &&
+		a.FeedURL == b.FeedURL && a.Starred == b.Starred && a.Unread == b.Unread &&
+		a.SavedAt.Equal(b.SavedAt) && a.SyncedAt.Equal(b.SyncedAt) &&
+		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Media, b.Media) && bytes.Equal(a.Raw, b.Raw)
 }
 
 func latestSyncedAt(items []model.Item) time.Time {

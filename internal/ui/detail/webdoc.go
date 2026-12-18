@@ -163,15 +163,6 @@ func buildRichDocument(it *model.Item, bodyHTML string, pal core.Palette, compac
 	provRow("来源", sourceLine)
 	provRow("外部 ID", it.ExternalID)
 	provRow("收藏时间（来源侧）", kit.FmtFull(it.SavedAt))
-	provRow("同步时间（本机）", kit.FmtFull(it.SyncedAt))
-	status := "已读"
-	if it.Unread {
-		status = "未读"
-	}
-	if it.Starred {
-		status += " · 已星标"
-	}
-	provRow("本地状态", status)
 
 	doc := strings.NewReplacer(
 		"@@BG@@", cssColor(pal.Background),
