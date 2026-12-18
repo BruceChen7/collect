@@ -1,7 +1,9 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +53,9 @@ func TestUpsertPreservesLocalStateAndSorts(t *testing.T) {
 	}
 	if _, ok := s.DeleteItem("rss:new"); ok {
 		t.Fatal("DeleteItem should miss an already deleted key")
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
 	}
 	reopened, err := Open(path)
 	if err != nil {
@@ -196,6 +201,9 @@ func TestOpenRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Upsert([]model.Item{sample("a", time.Unix(100, 0))})
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	s2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +233,9 @@ func TestSetMediaLocalPath(t *testing.T) {
 	}
 	if !st.SetMediaLocalPath(withMedia.Key(), "/tmp/thumb.jpg") {
 		t.Fatal("set media path failed")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
 	}
 	reopened, err := Open(path)
 	if err != nil {
@@ -272,6 +283,9 @@ func TestDeleteRSSFeedRemovesOnlyRelatedArticles(t *testing.T) {
 	if got := s.DeleteRSSFeed("https://example.com/a.xml", "Feed A"); got != 2 {
 		t.Fatalf("DeleteRSSFeed feed A = %d, want 2", got)
 	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +332,9 @@ func TestDeleteItemRebuildsIndex(t *testing.T) {
 	if !foundC {
 		t.Fatal("ToggleStar did not update shifted item c")
 	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -325,5 +342,86 @@ func TestDeleteItemRebuildsIndex(t *testing.T) {
 	remaining := reopened.Items()
 	if len(remaining) != 2 {
 		t.Fatalf("remaining = %+v", remaining)
+	}
+}
+
+func TestWriteBehindPersistsOnCloseAndWithoutFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Upsert([]model.Item{sample("a", time.Unix(100, 0))})
+	if items := s.Items(); len(items) != 1 || items[0].ExternalID != "a" {
+		t.Fatalf("in-memory items after upsert = %+v", items)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		reopened, err := Open(path)
+		if err == nil {
+			items := reopened.Items()
+			_ = reopened.Close()
+			if len(items) == 1 && items[0].ExternalID == "a" {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background saver did not persist upsert")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.MarkRead("rss:a")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if items := reopened.Items(); len(items) != 1 || items[0].Unread {
+		t.Fatalf("close did not flush mark read: %+v", items)
+	}
+}
+
+func TestWriteBehindCoalescesConcurrentMutations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("c-%02d", i)
+			s.Upsert([]model.Item{sample(id, time.Unix(int64(100+i), 0))})
+			s.ToggleStar("rss:" + id)
+		}(i)
+	}
+	wg.Wait()
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	items := reopened.Items()
+	if len(items) != 30 {
+		t.Fatalf("persisted %d items, want 30", len(items))
+	}
+	for _, it := range items {
+		if !it.Starred {
+			t.Fatalf("item %s lost star state", it.ExternalID)
+		}
+	}
+	if pending := reopened.SyncPending(); len(pending) == 0 {
+		t.Fatal("concurrent star ops were not persisted")
 	}
 }

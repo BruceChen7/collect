@@ -60,6 +60,29 @@ func waitText(t *testing.T, app *nsgotest.App, text string) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:" + text) })
 }
 
+func waitStoredItem(t *testing.T, app *nsgotest.App, dataDir, key string, ok func(model.Item) bool) model.Item {
+	t.Helper()
+	var got model.Item
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		for _, it := range st.Items() {
+			if it.Key() == key {
+				if ok(it) {
+					got = it
+					return true
+				}
+				return false
+			}
+		}
+		return false
+	})
+	return got
+}
+
 func openSettingsPane(t *testing.T, app *nsgotest.App, pane string) {
 	t.Helper()
 	app.Press("id:settingsButton")
@@ -1141,6 +1164,8 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		return Root(cx)
 	}
@@ -1325,6 +1350,8 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		return Root(cx)
 	}
@@ -1652,6 +1679,8 @@ func TestRSSEtagPersistedAcrossSyncs(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds:       []feedSettings{{URL: srv.URL, Title: "ETag Feed"}},
@@ -1739,6 +1768,8 @@ func TestRSSAutoLaunchSuppressesQuietCompletion(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds:       []feedSettings{{URL: srv.URL, Title: "Auto Feed", ETag: `"v0"`}},
@@ -1835,6 +1866,8 @@ func TestRSSPartialFailureStillImportsGoodFeed(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds: []feedSettings{
@@ -1901,6 +1934,8 @@ func TestRSSDeleteDuringFetchDoesNotResurrect(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds:       []feedSettings{{URL: srv.URL, Title: "Gated Feed"}},
@@ -2065,6 +2100,8 @@ func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
 					Unread: true, SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
 				},
 			})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
 		return Root(cx)
@@ -2121,6 +2158,8 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 		_ = os.MkdirAll(dataDir, 0o755)
 		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil && len(items) > 0 {
 			st.Upsert(items)
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
 		if storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
@@ -2360,6 +2399,8 @@ func TestTelegramMediaSummaryWithoutPreview(t *testing.T) {
 				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 				Media: []model.Media{{MIME: "image/jpeg", Width: 756}},
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
 		return Root(cx)
@@ -2770,6 +2811,8 @@ func TestCachedTelegramThumbRecoveredOnStartup(t *testing.T) {
 				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 				Media: []model.Media{{MIME: "image/jpeg", Width: 756, Height: 500}},
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -2784,9 +2827,7 @@ func TestCachedTelegramThumbRecoveredOnStartup(t *testing.T) {
 	}
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 	want := filepath.Join(dataDir, "media", "telegram-9352.jpg")
-	if got := storedMediaLocalPath(dataDir, "9352"); got != want {
-		t.Fatalf("reconciled LocalPath = %q, want %q", got, want)
-	}
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "9352") == want })
 }
 
 func TestTelegramThumbPrefetchFillsStore(t *testing.T) {
@@ -2887,6 +2928,8 @@ func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 				Title: rawURL, Body: rawURL, URL: rawURL, Unread: true, Starred: true,
 				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -2906,16 +2949,15 @@ func TestTelegramXLinkPreviewEnrichedInUI(t *testing.T) {
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
-	st, err := store.Open(filepath.Join(dataDir, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got model.Item
-	for _, it := range st.Items() {
-		if it.Key() == "telegram:10020" {
-			got = it
-		}
-	}
+	app.WaitUntil(3*time.Second, func() bool {
+		got = waitStoredItem(t, app, dataDir, "telegram:10020", func(it model.Item) bool {
+			return it.Title == "Ding (@dingyi)" && it.Author == "Ding (@dingyi)" &&
+				strings.Contains(it.Body, "OpenKodo") && it.URL == "https://x.com/dingyi/status/2133048723819430118" &&
+				len(it.Media) == 1 && it.Media[0].URL == "https://pbs.twimg.com/card_img/test.jpg"
+		})
+		return got.Key() == "telegram:10020"
+	})
 	if got.Title != "Ding (@dingyi)" || got.Author != "Ding (@dingyi)" {
 		t.Fatalf("title/author = %q / %q", got.Title, got.Author)
 	}
@@ -2962,6 +3004,8 @@ func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
 				SavedAt:  time.Date(2026, 12, 16, 12, 2, 0, 0, time.UTC),
 				SyncedAt: time.Date(2026, 12, 16, 22, 40, 0, 0, time.UTC),
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -2985,16 +3029,9 @@ func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
 	if len(gotCalls) != 1 || gotCalls[0] != rawURL {
 		t.Fatalf("article fetch calls = %v, want [%s]", gotCalls, rawURL)
 	}
-	st, err := store.Open(filepath.Join(dataDir, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got model.Item
-	for _, it := range st.Items() {
-		if it.Key() == "rss:https://news.ycombinator.com/item?id=50918356" {
-			got = it
-		}
-	}
+	got := waitStoredItem(t, app, dataDir, "rss:https://news.ycombinator.com/item?id=50918356", func(it model.Item) bool {
+		return it.Body == extracted && it.ExtractedHTML == articleHTML && it.FullText
+	})
 	if got.Body != extracted || got.ExtractedHTML != articleHTML || !got.FullText {
 		t.Fatalf("stored body/html/full_text = %q / %q / %v", got.Body, got.ExtractedHTML, got.FullText)
 	}
@@ -3037,6 +3074,8 @@ func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
 				Source: model.SourceRaindrop, ExternalID: "seed-1", Kind: model.KindText,
 				Title: "既存条目", Body: "x", Unread: true,
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds:       []feedSettings{{URL: srv.URL, Title: "HN Feed"}},
@@ -3116,6 +3155,8 @@ func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
 				})
 			}
 			st.Upsert(items)
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -3176,6 +3217,7 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 		seedSettings(dataDir1)
 		st, _ := store.Open(filepath.Join(dataDir1, "items.json"))
 		st.Upsert([]model.Item{seedItem})
+		_ = st.Close()
 		return Root(cx)
 	}
 	app1 := nsgotest.Start(t, firstRoot,
@@ -3217,16 +3259,9 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 	if dataDir2 == "" {
 		t.Fatal("second Root wrapper did not capture DataDir")
 	}
-	st, err := store.Open(filepath.Join(dataDir2, "items.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got model.Item
-	for _, it := range st.Items() {
-		if it.Key() == "rss:retry-1" {
-			got = it
-		}
-	}
+	got := waitStoredItem(t, app2, dataDir2, "rss:retry-1", func(it model.Item) bool {
+		return it.Body == extracted && it.FullText && it.FullTextChecked
+	})
 	if got.Body != extracted || !got.FullText || !got.FullTextChecked {
 		t.Fatalf("retried item = %+v", got)
 	}
@@ -3248,6 +3283,8 @@ func TestRSSDetailRendersSanitizedHTMLInWebView(t *testing.T) {
 				ContentHTML: bodyHTML, URL: "https://example.com/story", Unread: true,
 				SavedAt: time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -3302,6 +3339,8 @@ func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
 				URL: "https://example.com/rich", Unread: true,
 				SavedAt: time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC),
 			}})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
 		return Root(cx)
@@ -3357,6 +3396,8 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 					SavedAt: base.Add(-3 * time.Hour),
 				},
 			})
+
+			_ = st.Close()
 		}
 		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
 			Feeds: []feedSettings{

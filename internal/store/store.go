@@ -5,6 +5,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -28,7 +29,32 @@ type Store struct {
 	index     map[string]int // Key -> position in items
 	deleted   map[string]bool
 	syncState syncData
+
+	seq          uint64
+	savedSeq     uint64
+	attempts     uint64
+	dirty        dirtyKind
+	flushNow     bool
+	saveErr      error
+	closed       bool
+	saverStarted bool
+	wake         chan struct{}
+	done         chan struct{}
+	cond         *sync.Cond
 }
+
+const (
+	storeSaveQuiet = 150 * time.Millisecond
+	storeSaveMax   = time.Second
+)
+
+type dirtyKind uint8
+
+const (
+	dirtyItems dirtyKind = 1 << iota
+	dirtyDeleted
+	dirtySync
+)
 
 // Open loads the file at path if present; a missing file starts empty.
 func Open(path string) (*Store, error) {
@@ -36,11 +62,11 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return s, nil
 	}
+	s.wake = make(chan struct{}, 1)
+	s.done = make(chan struct{})
+	s.cond = sync.NewCond(&s.mu)
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	if len(data) > 0 {
@@ -97,6 +123,9 @@ func (s *Store) Items() []model.Item {
 func (s *Store) Upsert(incoming []model.Item) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(incoming) == 0 {
+		return 0
+	}
 	added := 0
 	for _, it := range incoming {
 		if s.deleted[it.Key()] {
@@ -129,9 +158,22 @@ func (s *Store) Upsert(incoming []model.Item) int {
 					it.HTMLChecked = true
 				}
 			}
-			for i := range it.Media {
-				if it.Media[i].LocalPath == "" && i < len(old.Media) && old.Media[i].LocalPath != "" {
-					it.Media[i].LocalPath = old.Media[i].LocalPath
+			if len(it.Media) > 0 {
+				copyMedia := false
+				for i := range it.Media {
+					if it.Media[i].LocalPath == "" && i < len(old.Media) && old.Media[i].LocalPath != "" {
+						copyMedia = true
+						break
+					}
+				}
+				if copyMedia {
+					media := append([]model.Media(nil), it.Media...)
+					for i := range media {
+						if media[i].LocalPath == "" && i < len(old.Media) && old.Media[i].LocalPath != "" {
+							media[i].LocalPath = old.Media[i].LocalPath
+						}
+					}
+					it.Media = media
 				}
 			}
 			s.items[pos] = it
@@ -144,11 +186,12 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		s.items = append(s.items, it)
 		added++
 	}
-	_ = s.saveLocked()
+	s.markDirtyLocked(dirtyItems)
 	return added
 }
 
-// ToggleStar flips the starred flag and persists. Reports the new state.
+// ToggleStar flips the starred flag, records the local sync op and reports the new state.
+// Call Flush or Close to wait for persistence.
 func (s *Store) ToggleStar(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,12 +206,12 @@ func (s *Store) ToggleStar(key string) bool {
 		kind = syncstate.OpStar
 	}
 	s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: kind, At: time.Now().UnixMilli()})
-	_ = s.saveLocked()
-	_ = s.saveSyncLocked()
+	s.markDirtyLocked(dirtyItems | dirtySync)
 	return starred
 }
 
-// DeleteItem removes the item at key and persists, reporting what was removed.
+// DeleteItem removes the item at key, records the local sync op and reports what was removed.
+// Call Flush or Close to wait for persistence.
 func (s *Store) DeleteItem(key string) (model.Item, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,9 +231,7 @@ func (s *Store) DeleteItem(key string) (model.Item, bool) {
 	}
 	s.deleted[key] = true
 	s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: syncstate.OpDelete, At: time.Now().UnixMilli()})
-	_ = s.saveLocked()
-	_ = s.saveDeletedLocked()
-	_ = s.saveSyncLocked()
+	s.markDirtyLocked(dirtyItems | dirtyDeleted | dirtySync)
 	return removed, true
 }
 
@@ -224,7 +265,7 @@ func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullTe
 	it.FullText = fullText
 	it.FullTextChecked = fullTextChecked
 	it.HTMLChecked = htmlChecked
-	_ = s.saveLocked()
+	s.markDirtyLocked(dirtyItems)
 	return true
 }
 
@@ -253,7 +294,7 @@ func (s *Store) DeleteRSSFeed(feedURL, container string) int {
 	for i, it := range kept {
 		s.index[it.Key()] = i
 	}
-	_ = s.saveLocked()
+	s.markDirtyLocked(dirtyItems)
 	return removed
 }
 
@@ -276,13 +317,15 @@ func (s *Store) SetMediaLocalPath(key, localPath string) bool {
 	if !ok || len(s.items[pos].Media) == 0 {
 		return false
 	}
-	s.items[pos].Media[0].LocalPath = localPath
-	_ = s.saveLocked()
+	media := append([]model.Media(nil), s.items[pos].Media...)
+	media[0].LocalPath = localPath
+	s.items[pos].Media = media
+	s.markDirtyLocked(dirtyItems)
 	return true
 }
 
 // SetMediaLocalPaths records downloaded first-media local paths for existing
-// media items that do not have one yet, saving once. Returns how many changed.
+// media items that do not have one yet, scheduling one persistence write. Returns how many changed.
 func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,11 +338,13 @@ func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
 		if !ok || len(s.items[pos].Media) == 0 || s.items[pos].Media[0].LocalPath != "" {
 			continue
 		}
-		s.items[pos].Media[0].LocalPath = localPath
+		media := append([]model.Media(nil), s.items[pos].Media...)
+		media[0].LocalPath = localPath
+		s.items[pos].Media = media
 		changed++
 	}
 	if changed > 0 {
-		_ = s.saveLocked()
+		s.markDirtyLocked(dirtyItems)
 	}
 	return changed
 }
@@ -311,8 +356,7 @@ func (s *Store) MarkRead(key string) bool {
 	if pos, ok := s.index[key]; ok && s.items[pos].Unread {
 		s.items[pos].Unread = false
 		s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: syncstate.OpRead, At: time.Now().UnixMilli()})
-		_ = s.saveLocked()
-		_ = s.saveSyncLocked()
+		s.markDirtyLocked(dirtyItems | dirtySync)
 		return true
 	}
 	return false
@@ -339,26 +383,209 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-func (s *Store) saveLocked() error {
-	if s.path == "" {
-		return nil
+func (s *Store) markDirtyLocked(kind dirtyKind) {
+	if s.path == "" || s.closed || kind == 0 {
+		return
 	}
-	data, err := json.MarshalIndent(s.items, "", "  ")
-	if err != nil {
-		return err
+	s.dirty |= kind
+	s.seq++
+	if !s.saverStarted {
+		s.saverStarted = true
+		go s.runSaver()
 	}
-	return writeFileAtomic(s.path, data)
+	s.signalLocked()
 }
 
-func (s *Store) saveDeletedLocked() error {
+func (s *Store) signalLocked() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Store) runSaver() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-s.wake:
+		}
+		if !s.waitToSave() {
+			return
+		}
+		s.savePending()
+	}
+}
+
+func (s *Store) waitToSave() bool {
+	quiet := time.NewTimer(storeSaveQuiet)
+	defer quiet.Stop()
+	limit := time.NewTimer(storeSaveMax)
+	defer limit.Stop()
+	for {
+		s.mu.Lock()
+		immediate := s.flushNow
+		s.mu.Unlock()
+		if immediate {
+			return true
+		}
+		select {
+		case <-s.done:
+			return false
+		case <-s.wake:
+			quiet.Reset(storeSaveQuiet)
+		case <-quiet.C:
+			return true
+		case <-limit.C:
+			return true
+		}
+	}
+}
+
+func (s *Store) savePending() {
+	s.mu.Lock()
+	kind := s.dirty
+	if kind == 0 {
+		s.flushNow = false
+		s.mu.Unlock()
+		return
+	}
+	var items []model.Item
+	if kind&dirtyItems != 0 {
+		items = append([]model.Item(nil), s.items...)
+	}
+	var deleted map[string]bool
+	if kind&dirtyDeleted != 0 {
+		deleted = make(map[string]bool, len(s.deleted))
+		for k, v := range s.deleted {
+			deleted[k] = v
+		}
+	}
+	var syncCopy syncData
+	if kind&dirtySync != 0 {
+		syncCopy = s.cloneSyncStateLocked()
+	}
+	seq := s.seq
+	s.flushNow = false
+	s.dirty &^= kind
+	s.mu.Unlock()
+
+	var succeeded dirtyKind
+	var err error
+	if kind&dirtyItems != 0 {
+		if err = saveItemsFile(s.path, items); err == nil {
+			succeeded |= dirtyItems
+		}
+	}
+	if err == nil && kind&dirtyDeleted != 0 {
+		if err = saveDeletedFile(s.path, deleted); err == nil {
+			succeeded |= dirtyDeleted
+		}
+	}
+	if err == nil && kind&dirtySync != 0 {
+		if err = saveSyncFile(s.path, syncCopy); err == nil {
+			succeeded |= dirtySync
+		}
+	}
+
+	s.mu.Lock()
+	if err != nil {
+		s.dirty |= kind &^ succeeded
+		s.saveErr = err
+	} else {
+		s.saveErr = nil
+	}
+	if seq > s.savedSeq {
+		s.savedSeq = seq
+	}
+	s.attempts++
+	s.cond.Broadcast()
+	s.mu.Unlock()
+}
+
+// Flush waits for pending writes to finish and returns the last write error.
+func (s *Store) Flush() error {
 	if s.path == "" {
 		return nil
 	}
-	data, err := json.MarshalIndent(s.deleted, "", "  ")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return s.saveErr
+	}
+	for {
+		if s.savedSeq >= s.seq && s.dirty == 0 {
+			return s.saveErr
+		}
+		if s.savedSeq >= s.seq && s.saveErr != nil {
+			return s.saveErr
+		}
+		start := s.attempts
+		s.flushNow = true
+		s.signalLocked()
+		for s.attempts == start && !s.closed {
+			s.cond.Wait()
+		}
+		if s.closed {
+			return s.saveErr
+		}
+	}
+}
+
+// Close flushes pending writes and stops the background saver.
+func (s *Store) Close() error {
+	if s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return s.saveErr
+	}
+	s.closed = true
+	for {
+		if s.savedSeq >= s.seq && s.dirty == 0 {
+			break
+		}
+		if s.savedSeq >= s.seq && s.saveErr != nil {
+			break
+		}
+		start := s.attempts
+		s.flushNow = true
+		s.signalLocked()
+		for s.attempts == start {
+			s.cond.Wait()
+		}
+	}
+	err := s.saveErr
+	close(s.done)
+	return err
+}
+
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func saveItemsFile(path string, items []model.Item) error {
+	data, err := encodeJSON(items)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(deletedPath(s.path), data)
+	return writeFileAtomic(path, data)
+}
+
+func saveDeletedFile(path string, deleted map[string]bool) error {
+	data, err := encodeJSON(deleted)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(deletedPath(path), data)
 }
 
 func sortBySavedDesc(items []model.Item) {

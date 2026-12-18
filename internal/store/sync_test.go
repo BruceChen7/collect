@@ -58,6 +58,9 @@ func TestStoreRecordsLocalOpsAndPersistence(t *testing.T) {
 		t.Fatalf("state = %+v, want %+v", states["rss:v1"], want)
 	}
 
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +218,9 @@ func TestSyncMetaMethods(t *testing.T) {
 	}
 	if id2, _ := st.SyncDeviceID(); id2 == "" || id2 == id {
 		t.Fatalf("device id after reset = %q", id2)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(syncPath(path)); err != nil {
 		t.Fatalf("sync file missing: %v", err)

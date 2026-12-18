@@ -44,9 +44,10 @@ func (a *app) startXPreviewEnrichment() {
 			}
 			return xsource.ApplyXPreview(it, preview)
 		},
-		func(updated model.Item) bool {
-			a.st.Upsert([]model.Item{updated})
-			return true
+		nil,
+		func(updated []model.Item) int {
+			a.st.Upsert(updated)
+			return len(updated)
 		},
 		func() {
 			a.xPreviewBusy = false

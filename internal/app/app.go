@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -132,6 +133,7 @@ func Root(cx *core.Scope) core.Node {
 	if seedDemo && len(st.Items()) == 0 {
 		st.Upsert(demoItems())
 	}
+	cx.OnQuit(func(context.Context) { _ = st.Flush() })
 	reconcileCachedTelegramThumbs(st, filepath.Join(cx.DataDir(), "media"))
 
 	cfg, loadErr := loadSettings(filepath.Join(cx.DataDir(), "settings.json"))
@@ -332,7 +334,18 @@ func Root(cx *core.Scope) core.Node {
 
 func filterItems(items []model.Item, chip, query string) []model.Item {
 	q := strings.ToLower(strings.TrimSpace(query))
-	var out []model.Item
+	unicodeFold := false
+	for _, r := range q {
+		if r >= 0x80 && unicode.ToUpper(r) != r {
+			unicodeFold = true
+			break
+		}
+	}
+	capHint := 0
+	if q == "" {
+		capHint = len(items)
+	}
+	out := make([]model.Item, 0, capHint)
 	for _, it := range items {
 		switch chip {
 		case "unread":
@@ -344,12 +357,61 @@ func filterItems(items []model.Item, chip, query string) []model.Item {
 				continue
 			}
 		}
-		if q != "" && !strings.Contains(strings.ToLower(it.Title+" "+it.Body+" "+it.URL+" "+strings.Join(it.Tags, " ")), q) {
+		if q != "" && !itemMatchesQuery(it, q, unicodeFold) {
 			continue
 		}
 		out = append(out, it)
 	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
+}
+
+func itemMatchesQuery(it model.Item, q string, unicodeFold bool) bool {
+	if containsFold(it.Title, q, unicodeFold) || containsFold(it.Body, q, unicodeFold) || containsFold(it.URL, q, unicodeFold) {
+		return true
+	}
+	for _, tag := range it.Tags {
+		if containsFold(tag, q, unicodeFold) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsFold(haystack, lowerNeedle string, unicodeFold bool) bool {
+	if strings.Contains(haystack, lowerNeedle) {
+		return true
+	}
+	if unicodeFold {
+		return strings.Contains(strings.ToLower(haystack), lowerNeedle)
+	}
+	first := lowerNeedle[0]
+	last := len(haystack) - len(lowerNeedle)
+	for i := 0; i <= last; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		j := 1
+		for ; j < len(lowerNeedle); j++ {
+			c = haystack[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerNeedle[j] {
+				break
+			}
+		}
+		if j == len(lowerNeedle) {
+			return true
+		}
+	}
+	return false
 }
 
 func latestSyncedAt(items []model.Item) time.Time {
