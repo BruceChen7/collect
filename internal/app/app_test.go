@@ -1020,6 +1020,19 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 	waitText(t, app, "收件箱")
 }
 
+func TestDetailHeaderOmitsSourceAndKindLabels(t *testing.T) {
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	waitText(t, app, "收藏时间（来源侧）")
+	if app.Exists("text:文章") {
+		t.Fatal("detail header should not show the kind badge")
+	}
+	if n := len(app.Query(`text:"RSS · GitHub Trending"`)); n != 1 {
+		t.Fatalf("source line occurrences = %d, want only the provenance row", n)
+	}
+}
+
 func TestMobileBackRestoresListScrollPosition(t *testing.T) {
 	root := func(cx *core.Scope) core.Node {
 		dataDir := cx.DataDir()

@@ -210,35 +210,6 @@ func detailHeaderNodes(cx *core.Scope, p Props) []core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := p.Selected
 	return []core.Node{
-		kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter},
-			core.Show{
-				When: func() bool { return sel() != nil },
-				Then: func(*core.Scope) core.Node { return kit.SourceTile(cx, sel().Source, 22) },
-			},
-			kit.Txtf(cx, func() string {
-				it := sel()
-				if it == nil {
-					return ""
-				}
-				s := it.Source.Label()
-				if it.Container != "" {
-					s += " · " + it.Container
-				}
-				return s
-			}, 13, core.FontWeightSemibold, colors.Text),
-			ui.Badge{
-				TextFunc: func() string {
-					if it := sel(); it != nil {
-						return kit.KindLabel(it.Kind)
-					}
-					return ""
-				},
-			},
-			core.Show{
-				When: func() bool { it := sel(); return it != nil && it.Unread },
-				Then: func(*core.Scope) core.Node { return ui.Badge{Text: "未读", Variant: ui.BadgeAccent} },
-			},
-		),
 		core.Text{
 			ContentFunc: func() string {
 				if it := sel(); it != nil {
