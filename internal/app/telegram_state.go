@@ -6,12 +6,14 @@ type tgStep string
 
 const (
 	tgStepIdle     tgStep = "idle"
+	tgStepQR       tgStep = "qr"
 	tgStepCode     tgStep = "code"
 	tgStepPassword tgStep = "password"
 	tgStepDone     tgStep = "done"
 )
 
 func (s tgStep) idle() bool            { return s == tgStepIdle }
+func (s tgStep) waitingQR() bool       { return s == tgStepQR }
 func (s tgStep) waitingCode() bool     { return s == tgStepCode }
 func (s tgStep) waitingPassword() bool { return s == tgStepPassword }
 
@@ -36,6 +38,8 @@ func (acc telegramAccount) stateText() string {
 		return "已登录：同步时增量补齐 Saved Messages（打开 App 也会自动补齐一次）。"
 	}
 	switch {
+	case acc.step.waitingQR():
+		return "登录进行中：用已登录的 Telegram 扫描二维码。"
 	case acc.step.waitingCode():
 		return "登录进行中：等待输入 Telegram 验证码。"
 	case acc.step.waitingPassword():
@@ -55,6 +59,8 @@ func (acc telegramAccount) stateText() string {
 
 func (acc telegramAccount) stepStatus() string {
 	switch {
+	case acc.step.waitingQR():
+		return "等待扫码"
 	case acc.step.waitingCode():
 		return "等待验证码"
 	case acc.step.waitingPassword():

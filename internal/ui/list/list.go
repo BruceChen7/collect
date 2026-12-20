@@ -12,6 +12,35 @@ import (
 	uikit "collect/internal/ui/theme"
 )
 
+const (
+	entranceMaxRows = 12
+	entranceStagger = 50 * time.Millisecond
+	entranceWindow  = time.Duration(entranceMaxRows-1)*entranceStagger + 500*time.Millisecond
+)
+
+type listEntrance struct{ enabled bool }
+
+func newListEntrance(cx *core.Scope) *listEntrance {
+	e := &listEntrance{enabled: !ui.ReduceMotion(cx)}
+	if e.enabled {
+		cx.AfterFunc(entranceWindow, func() { e.enabled = false })
+	}
+	return e
+}
+
+func (e *listEntrance) style(cx *core.Scope, row core.ListRow) *core.AnimatedStyle {
+	if e == nil || !e.enabled {
+		return nil
+	}
+	idx := core.Untracked(cx, row.Index)
+	if idx < 0 || idx >= entranceMaxRows {
+		return nil
+	}
+	spec := core.FadeInUp.Spec()
+	spec.Timing.Delay = time.Duration(idx) * entranceStagger
+	return core.NewMotion(cx, &spec).Style()
+}
+
 type Props struct {
 	Chip        func() string
 	SetChip     func(string)
@@ -47,6 +76,7 @@ func chipTabs(cx *core.Scope, p Props) core.Node {
 
 func Pane(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
+	entrance := newListEntrance(cx)
 	return core.View{
 		StyleFunc: func() core.Style {
 			return core.Style{
@@ -62,13 +92,14 @@ func Pane(cx *core.Scope, p Props) core.Node {
 				),
 				chipTabs(cx, p),
 			),
-			itemsList(cx, p),
+			itemsList(cx, p, entrance),
 		},
 	}
 }
 
 func Mobile(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
+	entrance := newListEntrance(cx)
 	return core.View{
 		Style: core.Style{
 			FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0),
@@ -102,7 +133,7 @@ func Mobile(cx *core.Scope, p Props) core.Node {
 					},
 				},
 			),
-			mobileItemsList(cx, p),
+			mobileItemsList(cx, p, entrance),
 			bottomTabBar(cx, p),
 		},
 	}
@@ -149,7 +180,7 @@ func updatedPill(cx *core.Scope, p Props, testID string) core.Node {
 	}
 }
 
-func mobileItemsList(cx *core.Scope, p Props) core.Node {
+func mobileItemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node {
 	cellStyle := core.Style{
 		Direction: core.Row, AlignItems: core.AlignCenter,
 		MinHeight: core.Pt(ui.RowHeight - 8), MinWidth: core.Pt(0),
@@ -184,7 +215,7 @@ func mobileItemsList(cx *core.Scope, p Props) core.Node {
 						}
 						return ""
 					},
-					Children: []core.Node{itemRow(cx2, p, row)},
+					Children: []core.Node{itemRow(cx2, p, row, entrance.style(cx2, row))},
 				}
 			},
 			OnRefresh: func() {
@@ -197,7 +228,7 @@ func mobileItemsList(cx *core.Scope, p Props) core.Node {
 	}
 }
 
-func itemsList(cx *core.Scope, p Props) core.Node {
+func itemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node {
 	return ui.List{
 		Label:  "收藏条目",
 		TestID: "items",
@@ -225,7 +256,7 @@ func itemsList(cx *core.Scope, p Props) core.Node {
 			}
 		},
 		Row: func(cx2 *core.Scope, row core.ListRow) core.Node {
-			return itemRow(cx2, p, row)
+			return itemRow(cx2, p, row, entrance.style(cx2, row))
 		},
 		Empty: emptyView(cx, p),
 		Style: kit.FillStyle,
@@ -245,7 +276,7 @@ func emptyView(cx *core.Scope, p Props) core.Node {
 	)
 }
 
-func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
+func itemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedStyle) core.Node {
 	colors := ui.ColorsOf(cx)
 	item := func() model.Item {
 		list := p.Filtered()
@@ -256,6 +287,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 		return list[i]
 	}
 	return core.View{
+		TestID: "listRow",
 		OnPress: func(core.PressEvent) {
 			list := p.Filtered()
 			i := row.Index()
@@ -267,6 +299,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow) core.Node {
 			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
 			Width:   core.Pct(100),
 			Padding: core.Symmetric(12, 10), CornerRadius: 10,
+			Animated: animated,
 		},
 		StyleFunc: func() core.Style {
 			st := core.Style{

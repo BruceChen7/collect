@@ -94,8 +94,12 @@ func telegramLoginCard(cx *core.Scope, pg page) core.Node {
 			},
 		}},
 		core.Show{
-			When: func() bool { return !editing() },
+			When: func() bool { return !editing() && !p.Telegram.WaitingQR() },
 			Then: func(cx *core.Scope) core.Node { return telegramPhoneStep(cx, pg) },
+		},
+		core.Show{
+			When: func() bool { return !editing() && p.Telegram.WaitingQR() },
+			Then: func(cx *core.Scope) core.Node { return telegramQRStep(cx, pg) },
 		},
 		core.Show{
 			When: func() bool { return !editing() && p.Telegram.WaitingCode() },
@@ -212,10 +216,15 @@ func telegramPhoneStep(cx *core.Scope, pg page) core.Node {
 		Disabled: func() bool { return strings.TrimSpace(p.Telegram.PhoneDraft()) == "" },
 		OnPress:  p.Telegram.OnStartLogin,
 	})
+	qr := pg.button(ui.Button{
+		Text: "扫码登录", Variant: ui.ButtonSecondary, Icon: lucide.QrCode,
+		TestID: "telegramQRLoginBtn", OnPress: p.Telegram.OnStartQRLogin,
+	})
 	form := col(core.Style{Gap: 8},
 		fieldLabel(cx, "手机号"),
 		inlineControl(cx, pg.compact, phoneInput, send),
 		helperLine(cx, "含国家区号；验证码发送到 Telegram 已登录设备。", pg.compact),
+		row(core.Style{Gap: 8}, qr),
 	)
 
 	phoneLabel := pg.textf(func() string {
@@ -235,8 +244,43 @@ func telegramPhoneStep(cx *core.Scope, pg page) core.Node {
 	return stepShell(cx, core.Show{
 		When: p.Telegram.Idle,
 		Then: func(*core.Scope) core.Node { return form },
-		Else: func(*core.Scope) core.Node { return done },
+		Else: func(*core.Scope) core.Node {
+			if strings.TrimSpace(p.Telegram.PhoneDraft()) == "" {
+				return core.View{}
+			}
+			return done
+		},
 	})
+}
+
+func telegramQRStep(cx *core.Scope, pg page) core.Node {
+	p := pg.p
+	colors := ui.ColorsOf(cx)
+	qrNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		data := p.Telegram.QRImage()
+		if data == "" {
+			return pg.text("正在生成登录二维码…", 12.5, core.FontWeightNormal, colors.Muted)
+		}
+		return core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{
+					Padding: core.All(10), CornerRadius: 12,
+					Background: cx.Palette().Surface, AlignSelf: core.AlignCenter,
+				}
+			},
+			Children: []core.Node{
+				ui.Image{
+					Source: core.Src(data), TestID: "telegramQRImage", Label: "Telegram 登录二维码",
+					ResizeMode: core.Contain, AspectRatio: 1,
+					Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)},
+				},
+			},
+		}
+	})
+	return stepShell(cx, col(core.Style{Gap: 10, AlignItems: core.AlignCenter},
+		qrNode,
+		helperLine(cx, "打开 Telegram → 设置 → 设备 → 关联设备，扫描二维码登录；二维码过期会自动刷新。", pg.compact),
+	))
 }
 
 func telegramCodeStep(cx *core.Scope, pg page) core.Node {

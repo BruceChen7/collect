@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 	_ "github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1197,6 +1200,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 	var mu sync.Mutex
 	var watermarks []int
 	calls := 0
+	stubTelegramReconcileNoop(t)
 	orig := telegramLiveFetch
 	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
@@ -1301,6 +1305,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 	}
 	var mu sync.Mutex
 	calls := 0
+	stubTelegramReconcileNoop(t)
 	orig := telegramLiveFetch
 	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
@@ -1383,6 +1388,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 	var watermarks []int
 	calls := 0
 	var dataDir string
+	stubTelegramReconcileNoop(t)
 	orig := telegramLiveFetch
 	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
 		mu.Lock()
@@ -2184,8 +2190,18 @@ type telegramLiveStub func(ctx context.Context, apiID int, apiHash string, stora
 
 type telegramThumbBatchStub func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgIDs []int) (map[int][]byte, error)
 
+func stubTelegramReconcileNoop(t *testing.T) {
+	t.Helper()
+	orig := telegramReconcile
+	telegramReconcile = func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, []model.Item) (telegramsrc.TelegramReconcile, error) {
+		return telegramsrc.TelegramReconcile{}, nil
+	}
+	t.Cleanup(func() { telegramReconcile = orig })
+}
+
 func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLiveStub, thumb telegramThumbStub, many ...telegramThumbBatchStub) (*nsgotest.App, string) {
 	t.Helper()
+	stubTelegramReconcileNoop(t)
 	origThumb := telegramThumbFetch
 	telegramThumbFetch = thumb
 	t.Cleanup(func() { telegramThumbFetch = origThumb })
@@ -3621,5 +3637,345 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	waitText(t, app, "Feed A Starred Story")
 	if app.Exists("text:Feed A Legacy Story") || app.Exists("text:Feed A Old Story") {
 		t.Fatal("unstarred feed articles remain in UI")
+	}
+}
+
+func TestTelegramOriginalDownloadOnDemand(t *testing.T) {
+	thumb := []byte{0xff, 0xd8, 0xff, 0xe0, 1}
+	full := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7}
+	var calls atomic.Int32
+	origFetch := telegramOriginalFetch
+	telegramOriginalFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
+		calls.Add(1)
+		if msgID != 201 {
+			t.Fatalf("original fetch msgID = %d, want 201", msgID)
+		}
+		return full, nil
+	}
+	t.Cleanup(func() { telegramOriginalFetch = origFetch })
+
+	app, dataDir := startTelegramThumbApp(t, "201", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		return thumb, nil
+	})
+	app.Press("text:TG 图片条目")
+	thumbPath := filepath.Join(dataDir, "media", "telegram-201.jpg")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "201") == thumbPath })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:loadOriginal") })
+	if !app.Exists("id:itemImage") {
+		t.Fatal("detail image preview missing before loading original")
+	}
+
+	app.Press("id:loadOriginal")
+	fullPath := filepath.Join(dataDir, "media", "telegram-201-full.jpg")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "201") == fullPath })
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("original fetch calls = %d, want 1", got)
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("original file mode = %o, want 600", perm)
+	}
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(full) {
+		t.Fatalf("original contents = %q, want stub bytes", data)
+	}
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:loadOriginal") })
+}
+
+func TestTelegramOriginalDownloadErrorShowsAndRetries(t *testing.T) {
+	thumb := []byte{0xff, 0xd8, 0xff, 0xe0, 2}
+	full := []byte("full-image-bytes")
+	var calls atomic.Int32
+	origFetch := telegramOriginalFetch
+	telegramOriginalFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("stub boom")
+		}
+		return full, nil
+	}
+	t.Cleanup(func() { telegramOriginalFetch = origFetch })
+
+	app, dataDir := startTelegramThumbApp(t, "202", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		return thumb, nil
+	})
+	app.Press("text:TG 图片条目")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "202") != "" })
+	thumbPath := storedMediaLocalPath(dataDir, "202")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:loadOriginal") })
+
+	app.Press("id:loadOriginal")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:加载原图失败：stub boom") })
+	app.Settle()
+	if got := storedMediaLocalPath(dataDir, "202"); got != thumbPath {
+		t.Fatalf("LocalPath after error = %q, want thumb %q", got, thumbPath)
+	}
+	if !app.Exists("id:loadOriginal") {
+		t.Fatal("retry button missing after error")
+	}
+
+	app.Press("id:loadOriginal")
+	app.WaitUntil(3*time.Second, func() bool {
+		return storedMediaLocalPath(dataDir, "202") == filepath.Join(dataDir, "media", "telegram-202-full.jpg")
+	})
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("original fetch calls = %d, want 2", got)
+	}
+}
+
+func startTelegramReconcileTestApp(t *testing.T, build func(mediaDir string) []model.Item, reconcile func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, []model.Item) (telegramsrc.TelegramReconcile, error)) (*nsgotest.App, string) {
+	t.Helper()
+	origReconcile := telegramReconcile
+	telegramReconcile = reconcile
+	t.Cleanup(func() { telegramReconcile = origReconcile })
+	origLive := telegramLiveFetch
+	telegramLiveFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) {
+		return nil, watermark, nil
+	}
+	t.Cleanup(func() { telegramLiveFetch = origLive })
+	origMany := telegramThumbFetchMany
+	telegramThumbFetchMany = func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, []int) (map[int][]byte, error) {
+		return map[int][]byte{}, nil
+	}
+	t.Cleanup(func() { telegramThumbFetchMany = origMany })
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		mediaDir := filepath.Join(dataDir, "media")
+		_ = os.MkdirAll(mediaDir, 0o700)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert(build(mediaDir))
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
+		if storage, err := telegramsrc.NewEncryptedSessionStorage(filepath.Join(dataDir, "telegram.session"), key); err == nil {
+			_ = storage.StoreSession(context.Background(), []byte("fake-session"))
+		}
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{
+			secretTelegramAPIHash:    "hash-secret",
+			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
+		}),
+	)
+	waitText(t, app, "统一收藏箱")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	return app, dataDir
+}
+
+func TestTelegramSyncReconcilesEditsAndDeletions(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	var delFile, mediaFile string
+	app, dataDir := startTelegramReconcileTestApp(t, func(mediaDir string) []model.Item {
+		delFile = filepath.Join(mediaDir, "telegram-102.jpg")
+		mediaFile = filepath.Join(mediaDir, "telegram-103.jpg")
+		_ = os.WriteFile(delFile, []byte("del"), 0o600)
+		_ = os.WriteFile(mediaFile, []byte("old"), 0o600)
+		return []model.Item{
+			{Source: model.SourceTelegram, ExternalID: "101", Kind: model.KindText, Title: "旧标题", Body: "old body", Unread: true, Starred: true, SavedAt: base, SyncedAt: base},
+			{Source: model.SourceTelegram, ExternalID: "102", Kind: model.KindImage, Title: "将被移除", Body: "bye", Unread: true, SavedAt: base, SyncedAt: base, Media: []model.Media{{MIME: "image/jpeg", LocalPath: delFile}}},
+			{Source: model.SourceTelegram, ExternalID: "103", Kind: model.KindImage, Title: "媒体改图", Body: "pic", Unread: true, SavedAt: base, SyncedAt: base, Media: []model.Media{{MIME: "image/jpeg", Width: 10, Height: 10, LocalPath: mediaFile}}},
+			{Source: model.SourceTelegram, ExternalID: "104", Kind: model.KindText, Title: "保持不变", Body: "same", Unread: true, SavedAt: base, SyncedAt: base},
+			{Source: model.SourceRaindrop, ExternalID: "r-1", Kind: model.KindArticle, Title: "非 TG 条目", Body: "x", Unread: true, SavedAt: base, SyncedAt: base},
+		}
+	}, func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, existing []model.Item) (telegramsrc.TelegramReconcile, error) {
+		updated := model.Item{Source: model.SourceTelegram, ExternalID: "101", Kind: model.KindText, Title: "新标题", Body: "new body", Container: "Telegram Saved Messages"}
+		updatedMedia := model.Item{Source: model.SourceTelegram, ExternalID: "103", Kind: model.KindImage, Title: "媒体改图", Body: "pic", Container: "Telegram Saved Messages", Media: []model.Media{{MIME: "image/png", Width: 20, Height: 20}}}
+		return telegramsrc.TelegramReconcile{
+			Updated:      []model.Item{updated, updatedMedia},
+			Deleted:      []string{"telegram:102"},
+			MediaChanged: []string{"telegram:103"},
+		}, nil
+	})
+	waitText(t, app, "Telegram 同步完成：共 0 条，新增 0 条，更新 2 条，移除 1 条。")
+
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		byKey := map[string]model.Item{}
+		for _, it := range st.Items() {
+			byKey[it.Key()] = it
+		}
+		it101, ok101 := byKey["telegram:101"]
+		_, ok102 := byKey["telegram:102"]
+		it103, ok103 := byKey["telegram:103"]
+		return ok101 && it101.Title == "新标题" && it101.Body == "new body" && it101.Starred && it101.Unread &&
+			!ok102 && ok103 && it103.Media[0].MIME == "image/png" && it103.Media[0].LocalPath == "" &&
+			len(byKey) == 4
+	})
+	if _, err := os.Stat(delFile); !os.IsNotExist(err) {
+		t.Fatalf("deleted item cached media still present: %v", err)
+	}
+	if _, err := os.Stat(mediaFile); !os.IsNotExist(err) {
+		t.Fatalf("media-changed cached file still present: %v", err)
+	}
+}
+
+func TestTelegramSyncReconcileErrorKeepsSyncSuccess(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	app, _ := startTelegramReconcileTestApp(t, func(string) []model.Item {
+		return []model.Item{
+			{Source: model.SourceTelegram, ExternalID: "101", Kind: model.KindText, Title: "保留", Body: "keep", Unread: true, SavedAt: base, SyncedAt: base},
+		}
+	}, func(context.Context, int, string, *telegramsrc.EncryptedSessionStorage, []model.Item) (telegramsrc.TelegramReconcile, error) {
+		return telegramsrc.TelegramReconcile{}, errors.New("stub boom")
+	})
+	waitText(t, app, "Telegram 同步完成：共 0 条，新增 0 条。（消息对账失败：stub boom）")
+	waitText(t, app, "保留")
+}
+
+func startTelegramQRTestApp(t *testing.T) *nsgotest.App {
+	t.Helper()
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{secretTelegramAPIHash: "hash-secret"}),
+	)
+	waitText(t, app, "统一收藏箱")
+	openSettingsPane(t, app, "telegram")
+	return app
+}
+
+func TestTelegramQRLoginFlowWithPassword(t *testing.T) {
+	const qrDataURL = "data:image/png;base64,iVBORw0KGgo="
+	orig := telegramQRAuth
+	var gotHash string
+	proceed := make(chan struct{})
+	var once sync.Once
+	advance := func() { once.Do(func() { close(proceed) }) }
+	t.Cleanup(advance)
+	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
+		gotHash = apiHash
+		if err := show(qrDataURL); err != nil {
+			return err
+		}
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		pw, err := password(ctx)
+		if err != nil {
+			return err
+		}
+		if pw != "secret-pw" {
+			return fmt.Errorf("unexpected password %q", pw)
+		}
+		return nil
+	}
+	t.Cleanup(func() { telegramQRAuth = orig })
+
+	app := startTelegramQRTestApp(t)
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	app.Press("id:telegramQRLoginBtn")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRImage") })
+	waitText(t, app, "用已登录的 Telegram 扫描二维码（Telegram → 设置 → 设备 → 关联设备）。")
+	if gotHash != "hash-secret" {
+		t.Fatalf("qr auth apiHash = %q, want hash-secret", gotHash)
+	}
+	advance()
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramPassword") })
+	app.Type("id:telegramPassword", "secret-pw")
+	app.Press("id:submitTelegramPassword")
+	waitText(t, app, "Telegram 登录成功。点「同步」或下次打开时将增量补齐 Saved Messages。")
+	if app.Exists("id:telegramQRImage") {
+		t.Fatal("QR image should hide after login")
+	}
+}
+
+func TestTelegramQRLoginCancel(t *testing.T) {
+	orig := telegramQRAuth
+	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
+		if err := show("data:image/png;base64,iVBORw0KGgo="); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { telegramQRAuth = orig })
+
+	app := startTelegramQRTestApp(t)
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	app.Press("id:telegramQRLoginBtn")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRImage") })
+	app.Press("id:cancelTelegramLogin")
+	waitText(t, app, "已取消 Telegram 登录。")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:telegramQRImage") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+}
+
+func TestTelegramQRDataURL(t *testing.T) {
+	token := qrlogin.NewToken([]byte("hello-token"), int(time.Now().Add(time.Minute).Unix()))
+	dataURL, err := telegramQRDataURL(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(dataURL, prefix) {
+		t.Fatalf("data URL prefix = %q", dataURL[:min(len(dataURL), len(prefix))])
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(dataURL, prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := img.Bounds(); b.Dx() != b.Dy() || b.Dx() < 100 {
+		t.Fatalf("QR bounds = %v", b)
+	}
+}
+
+func TestListFirstEntranceStaggersRows(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.ManualFrames(),
+	)
+	for i := 0; i < 30 && len(app.Query("id:listRow")) < 2; i++ {
+		app.Advance(16 * time.Millisecond)
+	}
+	if rows := len(app.Query("id:listRow")); rows < 2 {
+		t.Fatalf("visible rows = %d, want at least 2", rows)
+	}
+	app.Advance(100 * time.Millisecond)
+	first := app.Animated("id:listRow >> nth=0")
+	second := app.Animated("id:listRow >> nth=1")
+	if first.Opacity >= 1 || first.Opacity <= 0 {
+		t.Fatalf("first row opacity mid-entrance = %v, want between 0 and 1", first.Opacity)
+	}
+	if second.Transform.TranslateY <= 0 {
+		t.Fatalf("second row translateY = %v, want delayed start still offset", second.Transform.TranslateY)
+	}
+	app.Advance(2 * time.Second)
+	first = app.Animated("id:listRow >> nth=0")
+	second = app.Animated("id:listRow >> nth=1")
+	if first.Opacity != 1 || second.Opacity != 1 || second.Transform.TranslateY != 0 {
+		t.Fatalf("after entrance first=%+v second=%+v", first, second)
 	}
 }

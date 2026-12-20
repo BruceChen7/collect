@@ -20,6 +20,13 @@ type Props struct {
 	OnToggleStar   func()
 	OnDelete       func()
 	OnCopyLink     func()
+	// CanLoadOriginal reports whether the item has a larger original on its
+	// source that can be fetched; OriginalBusy and OriginalMessage are keyed
+	// to the selected item.
+	CanLoadOriginal func(model.Item) bool
+	OriginalBusy    func(model.Item) bool
+	OriginalMessage func(model.Item) string
+	OnLoadOriginal  func()
 }
 
 func View(cx *core.Scope, p Props) core.Node {
@@ -200,6 +207,33 @@ func mediaPreview(cx *core.Scope, p Props, sel func() *model.Item) core.Node {
 				OnPress:  func(core.PressEvent) { p.OnOpenOriginal() },
 				Style:    core.Style{CornerRadius: 10, Overflow: core.Hidden},
 				Children: []core.Node{img},
+			}
+		}
+		if it.Source == model.SourceTelegram && p.CanLoadOriginal != nil {
+			busy := p.OriginalBusy != nil && p.OriginalBusy(*it)
+			if p.CanLoadOriginal(*it) || busy {
+				nodes := []core.Node{
+					img,
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+						Children: []core.Node{
+							ui.Button{
+								Text:      "加载原图",
+								Variant:   ui.ButtonSecondary,
+								Icon:      lucide.Download,
+								TestID:    "loadOriginal",
+								Busy:      func() bool { return busy },
+								BusyLabel: "正在加载原图…",
+								Disabled:  func() bool { return busy },
+								OnPress:   p.OnLoadOriginal,
+							},
+						},
+					},
+				}
+				if msg := p.OriginalMessage(*it); msg != "" {
+					nodes = append(nodes, kit.Txt(cx, msg, 12, core.FontWeightNormal, ui.ColorsOf(cx).Muted))
+				}
+				return kit.Col(core.Style{Gap: 8}, nodes...)
 			}
 		}
 		return img

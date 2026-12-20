@@ -74,13 +74,24 @@ func (a *app) listProps() listui.Props {
 
 func (a *app) detailProps(compact bool) detailui.Props {
 	return detailui.Props{
-		Selected:       func() *model.Item { return a.selected.Get() },
-		Compact:        compact,
-		OnBack:         func() { a.detailOpen.Set(false) },
-		OnOpenOriginal: a.openOriginal,
-		OnToggleStar:   a.toggleStar,
-		OnDelete:       a.requestDeleteSelected,
-		OnCopyLink:     a.copySelectedLink,
+		Selected:        func() *model.Item { return a.selected.Get() },
+		Compact:         compact,
+		OnBack:          func() { a.detailOpen.Set(false) },
+		OnOpenOriginal:  a.openOriginal,
+		OnToggleStar:    a.toggleStar,
+		OnDelete:        a.requestDeleteSelected,
+		OnCopyLink:      a.copySelectedLink,
+		CanLoadOriginal: a.canLoadTelegramOriginal,
+		OriginalBusy: func(it model.Item) bool {
+			return a.tgOriginalBusy.Get() && a.tgOriginalKey.Get() == it.Key()
+		},
+		OriginalMessage: func(it model.Item) string {
+			if a.tgOriginalErrKey.Get() != it.Key() {
+				return ""
+			}
+			return a.tgOriginalErrMsg.Get()
+		},
+		OnLoadOriginal: a.loadSelectedOriginal,
 	}
 }
 
@@ -138,12 +149,15 @@ func (a *app) settingsDialogProps() settingsui.Props {
 			PassDraft:        func() string { return a.tgPassDraft.Get() },
 			SetPassDraft:     func(v string) { a.tgPassDraft.Set(v) },
 			Idle:             func() bool { return a.tgStep.Get().idle() },
+			WaitingQR:        func() bool { return a.tgStep.Get().waitingQR() },
 			WaitingCode:      func() bool { return a.tgStep.Get().waitingCode() },
 			WaitingPassword:  func() bool { return a.tgStep.Get().waitingPassword() },
+			QRImage:          func() string { return a.tgQRImage.Get() },
 			SessionSaved:     func() bool { return a.tgSessionSaved.Get() },
 			PathText:         a.telegramPathText,
 			OnSaveCreds:      a.saveTelegramCreds,
 			OnStartLogin:     a.startTelegramLogin,
+			OnStartQRLogin:   a.startTelegramQRLogin,
 			OnSubmitCode:     a.submitTelegramCode,
 			OnSubmitPassword: a.submitTelegramPassword,
 			OnCancelLogin:    a.cancelTelegramLogin,

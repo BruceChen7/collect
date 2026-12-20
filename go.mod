@@ -7,6 +7,7 @@ require (
 	github.com/gotd/td v0.180.0
 	github.com/nsgo-dev/nsgo v0.6.0
 	golang.org/x/net v0.63.0
+	rsc.io/qr v0.2.0
 )
 
 require (
@@ -71,7 +72,6 @@ require (
 	golang.org/x/tools v0.52.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
-	rsc.io/qr v0.2.0 // indirect
 )
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo

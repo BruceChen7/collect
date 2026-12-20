@@ -61,12 +61,15 @@ type TelegramProps struct {
 	PassDraft        func() string
 	SetPassDraft     func(string)
 	Idle             func() bool
+	WaitingQR        func() bool
 	WaitingCode      func() bool
 	WaitingPassword  func() bool
+	QRImage          func() string
 	SessionSaved     func() bool
 	PathText         func() string
 	OnSaveCreds      func()
 	OnStartLogin     func()
+	OnStartQRLogin   func()
 	OnSubmitCode     func()
 	OnSubmitPassword func()
 	OnCancelLogin    func()
