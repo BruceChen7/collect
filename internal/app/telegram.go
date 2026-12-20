@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,10 @@ import (
 
 	gotdtelegram "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"rsc.io/qr"
 
 	"collect/internal/model"
 	telegramsrc "collect/internal/sources/telegram"
@@ -26,10 +30,12 @@ const (
 	secretTelegramAPIHash    = "telegram_api_hash"
 	secretTelegramSessionKey = "telegram_session_key"
 
-	telegramOpTimeout     = 10 * time.Minute
-	telegramDeleteTimeout = 60 * time.Second
-	telegramThumbTimeout  = 60 * time.Second
-	telegramThumbMaxBytes = 4 << 20
+	telegramOpTimeout        = 10 * time.Minute
+	telegramDeleteTimeout    = 60 * time.Second
+	telegramThumbTimeout     = 60 * time.Second
+	telegramThumbMaxBytes    = 4 << 20
+	telegramOriginalTimeout  = 2 * time.Minute
+	telegramOriginalMaxBytes = 32 << 20
 )
 
 var errTelegramNotLoggedIn = errors.New("telegram: not logged in")
@@ -46,6 +52,33 @@ func (a *app) telegramSessionPath() string {
 
 func telegramThumbPath(mediaDir string, msgID int) string {
 	return filepath.Join(mediaDir, "telegram-"+strconv.Itoa(msgID)+".jpg")
+}
+
+func telegramOriginalPath(mediaDir string, msgID int, mime string) string {
+	ext := ".jpg"
+	switch {
+	case strings.HasPrefix(mime, "image/png"):
+		ext = ".png"
+	case strings.HasPrefix(mime, "image/webp"):
+		ext = ".webp"
+	case strings.HasPrefix(mime, "image/gif"):
+		ext = ".gif"
+	}
+	return filepath.Join(mediaDir, "telegram-"+strconv.Itoa(msgID)+"-full"+ext)
+}
+
+func isTelegramOriginalPath(path string) bool {
+	return strings.Contains(filepath.Base(path), "-full.")
+}
+
+func telegramOriginalEligible(it model.Item) bool {
+	if it.Source != model.SourceTelegram || it.Kind != model.KindImage || len(it.Media) == 0 {
+		return false
+	}
+	if !strings.HasPrefix(it.Media[0].MIME, "image/") {
+		return false
+	}
+	return it.Media[0].LocalPath != "" && !isTelegramOriginalPath(it.Media[0].LocalPath)
 }
 
 func cachedTelegramThumbPath(mediaDir string, it model.Item) string {
@@ -213,6 +246,7 @@ func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
 	}
 	a.cancelTelegramThumb()
 	a.cancelTelegramPrefetch()
+	a.cancelTelegramOriginal()
 	a.tgOp.begin(kind, cancel)
 	return ctx, true
 }
@@ -234,6 +268,75 @@ func (a *app) cancelTelegramPrefetch() {
 	}
 	a.tgPrefetchBusy = false
 	a.tgPrefetchSeq++
+}
+
+func (a *app) cancelTelegramOriginal() {
+	if a.tgOriginalCancel != nil {
+		a.tgOriginalCancel()
+		a.tgOriginalCancel = nil
+	}
+	a.tgOriginalBusy.Set(false)
+	a.tgOriginalKey.Set("")
+	a.tgOriginalSeq++
+	a.tgOriginalErrKey.Set("")
+	a.tgOriginalErrMsg.Set("")
+}
+
+func (a *app) canLoadTelegramOriginal(it model.Item) bool {
+	if !telegramOriginalEligible(it) {
+		return false
+	}
+	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
+		return false
+	}
+	return !a.tgOp.blocks(a.busyTelegram.Get())
+}
+
+func (a *app) loadSelectedOriginal() {
+	it := a.selected.Get()
+	if it == nil || !a.canLoadTelegramOriginal(*it) {
+		return
+	}
+	key := it.Key()
+	if a.tgOriginalBusy.Get() && a.tgOriginalKey.Get() == key {
+		return
+	}
+	a.cancelTelegramOriginal()
+	a.tgOriginalSeq++
+	seq := a.tgOriginalSeq
+	ctx, cancel := context.WithTimeout(context.Background(), telegramOriginalTimeout)
+	a.tgOriginalCancel = cancel
+	a.tgOriginalBusy.Set(true)
+	a.tgOriginalKey.Set(key)
+	cx := a.cx
+	apiID := a.cfg.TelegramAPIID
+	extID := it.ExternalID
+	mime := it.Media[0].MIME
+	go func() {
+		path, err := a.downloadTelegramOriginal(ctx, apiID, extID, mime)
+		cx.Post(func() {
+			if seq != a.tgOriginalSeq {
+				return
+			}
+			cancel()
+			a.tgOriginalBusy.Set(false)
+			a.tgOriginalKey.Set("")
+			a.tgOriginalCancel = nil
+			if err != nil {
+				if errors.Is(err, errTelegramNotLoggedIn) {
+					a.invalidateTelegramSession()
+				}
+				if !errors.Is(err, context.Canceled) {
+					a.tgOriginalErrKey.Set(key)
+					a.tgOriginalErrMsg.Set("加载原图失败：" + err.Error())
+				}
+				return
+			}
+			if a.st.SetMediaLocalPath(key, path) {
+				a.refresh()
+			}
+		})
+	}()
 }
 
 func (a *app) finishTelegramOp() {
@@ -274,21 +377,35 @@ func (a *app) syncTelegramLive() bool {
 		a.cfg.TelegramSyncSeeded = cursor.seeded
 	}
 	go func() {
+		existing := a.st.Items()
 		items, newCursor, err := a.fetchTelegramCatchUp(ctx, apiID, sessionPath, cursor.watermark())
 		added := 0
 		if len(items) > 0 {
 			added = a.st.Upsert(items)
 		}
+		updated, removed := 0, 0
+		var reconcileErr error
+		if err == nil {
+			var recon telegramsrc.TelegramReconcile
+			recon, reconcileErr = a.reconcileTelegram(ctx, apiID, sessionPath, existing)
+			if reconcileErr == nil {
+				updated, removed = a.applyTelegramReconcile(existing, recon)
+			}
+		}
+		changed := added > 0 || updated > 0 || removed > 0
 		cx.Post(func() {
-			if len(items) > 0 {
+			if changed {
 				a.refresh()
+				if removed > 0 {
+					a.reconcileSelection()
+				}
 			}
 			switch {
 			case err == nil:
 				next := cursor.advanced(newCursor)
 				a.tgAuthorized.Set(true)
 				a.tgStep.Set(tgStepDone)
-				a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条。", len(items), added))
+				a.setTelegramFeedback("Telegram 同步完成：" + telegramSyncCounts(len(items), added, updated, removed) + "。" + telegramReconcileWarning(reconcileErr))
 				a.startXPreviewEnrichment()
 				go func() {
 					if serr := a.updateSettings(func(s *settings) {
@@ -296,7 +413,7 @@ func (a *app) syncTelegramLive() bool {
 						s.TelegramSyncSeeded = next.seeded
 					}); serr != nil {
 						cx.Post(func() {
-							a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：共 %d 条，新增 %d 条，但同步游标未持久化：%v（下次同步会重新补齐）。", len(items), added, serr))
+							a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：%s，但同步游标未持久化：%v（下次同步会重新补齐）。", telegramSyncCounts(len(items), added, updated, removed), serr))
 							a.finishTelegramOp()
 							a.maybeDownloadSelectedThumb()
 							a.startTelegramThumbPrefetch()
@@ -334,6 +451,160 @@ func (a *app) syncTelegramLive() bool {
 		})
 	}()
 	return true
+}
+
+func telegramSyncCounts(fetched, added, updated, removed int) string {
+	s := fmt.Sprintf("共 %d 条，新增 %d 条", fetched, added)
+	if updated > 0 {
+		s += fmt.Sprintf("，更新 %d 条", updated)
+	}
+	if removed > 0 {
+		s += fmt.Sprintf("，移除 %d 条", removed)
+	}
+	return s
+}
+
+func telegramReconcileWarning(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "（消息对账失败：" + err.Error() + "）"
+}
+
+func (a *app) applyTelegramReconcile(existing []model.Item, recon telegramsrc.TelegramReconcile) (updated, removed int) {
+	oldMedia := map[string]string{}
+	for _, it := range existing {
+		if len(it.Media) > 0 && it.Media[0].LocalPath != "" {
+			oldMedia[it.Key()] = it.Media[0].LocalPath
+		}
+	}
+	mediaDir := filepath.Join(a.cx.DataDir(), "media") + string(filepath.Separator)
+	removeCached := func(key string) {
+		if p := oldMedia[key]; strings.HasPrefix(p, mediaDir) {
+			_ = os.Remove(p)
+		}
+	}
+	for _, key := range recon.MediaChanged {
+		removeCached(key)
+		a.st.SetMediaLocalPath(key, "")
+	}
+	if len(recon.Updated) > 0 {
+		a.st.Upsert(recon.Updated)
+		updated = len(recon.Updated)
+	}
+	for _, key := range recon.Deleted {
+		removeCached(key)
+		if _, ok := a.st.DeleteItem(key); ok {
+			removed++
+		}
+	}
+	return updated, removed
+}
+
+func (a *app) reconcileTelegram(ctx context.Context, apiID int, sessionPath string, existing []model.Item) (telegramsrc.TelegramReconcile, error) {
+	var out telegramsrc.TelegramReconcile
+	hasTelegram := false
+	for _, it := range existing {
+		if it.Source != model.SourceTelegram {
+			continue
+		}
+		if id, err := strconv.Atoi(it.ExternalID); err == nil && id > 0 {
+			hasTelegram = true
+			break
+		}
+	}
+	if !hasTelegram {
+		return out, nil
+	}
+	if apiID <= 0 {
+		return out, errors.New("telegram api_id missing")
+	}
+	hash, err := a.telegramHash()
+	if err != nil {
+		return out, err
+	}
+	storage, err := a.telegramStorageAt(sessionPath, false)
+	if err != nil {
+		return out, err
+	}
+	return telegramReconcile(ctx, apiID, strings.TrimSpace(hash), storage, existing)
+}
+
+var telegramReconcile func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, existing []model.Item) (telegramsrc.TelegramReconcile, error) = telegramLiveReconcile
+
+func telegramLiveReconcile(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, existing []model.Item) (telegramsrc.TelegramReconcile, error) {
+	var ids []int
+	for _, it := range existing {
+		if it.Source != model.SourceTelegram {
+			continue
+		}
+		if id, err := strconv.Atoi(it.ExternalID); err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return telegramsrc.TelegramReconcile{}, nil
+	}
+	msgs, err := telegramMessagesByID(ctx, apiID, apiHash, storage, ids)
+	if err != nil {
+		return telegramsrc.TelegramReconcile{}, err
+	}
+	return telegramsrc.ReconcileTelegram(existing, msgs, time.Now()), nil
+}
+
+var telegramMessagesByID func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) (map[int]*tg.Message, error) = telegramLiveMessagesByID
+
+func telegramLiveMessagesByID(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) (map[int]*tg.Message, error) {
+	out := map[int]*tg.Message{}
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
+	runErr := client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return errTelegramNotLoggedIn
+		}
+		api := client.API()
+		for start := 0; start < len(ids); start += 100 {
+			end := min(start+100, len(ids))
+			chunk := ids[start:end]
+			input := make([]tg.InputMessageClass, 0, len(chunk))
+			for _, id := range chunk {
+				input = append(input, &tg.InputMessageID{ID: id})
+			}
+			var resp tg.MessagesMessagesClass
+			for retries := 0; ; retries++ {
+				resp, err = api.MessagesGetMessages(ctx, input)
+				if err == nil {
+					break
+				}
+				d, ok := tgerr.AsFloodWait(err)
+				if !ok || retries >= 5 {
+					return err
+				}
+				wait := min(d+time.Second, 120*time.Second)
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+			}
+			msgs, _, _ := telegramHistoryMessages(resp)
+			for _, m := range msgs {
+				if m != nil {
+					out[m.ID] = m
+				}
+			}
+		}
+		return nil
+	})
+	if runErr != nil {
+		return nil, runErr
+	}
+	return out, nil
 }
 
 var telegramLiveFetch func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, watermark int) ([]model.Item, int, error) = telegramLiveCatchUp
@@ -527,25 +798,135 @@ func (a *app) startTelegramLogin() {
 				}
 			}
 		})
-		cx.Post(func() {
-			if runErr != nil {
-				if ctx.Err() == nil {
-					a.setTelegramFeedback("Telegram 登录失败：" + runErr.Error())
-				}
-				a.tgStep.Set(tgStepIdle)
-			} else {
-				a.tgStep.Set(tgStepDone)
-				a.tgCodeDraft.Set("")
-				a.tgPassDraft.Set("")
-				a.tgAuthorized.Set(true)
-				a.refreshTelegramState()
-				a.setTelegramFeedback("Telegram 登录成功。点「同步」或下次打开时将增量补齐 Saved Messages。")
-			}
-			a.finishTelegramOp()
-			a.maybeDownloadSelectedThumb()
-			a.startTelegramThumbPrefetch()
-		})
+		a.finishTelegramLogin(ctx, runErr)
 	}()
+}
+
+func (a *app) finishTelegramLogin(ctx context.Context, runErr error) {
+	cx := a.cx
+	cx.Post(func() {
+		a.tgQRImage.Set("")
+		if runErr != nil {
+			if ctx.Err() == nil {
+				a.setTelegramFeedback("Telegram 登录失败：" + runErr.Error())
+			}
+			a.tgStep.Set(tgStepIdle)
+		} else {
+			a.tgStep.Set(tgStepDone)
+			a.tgCodeDraft.Set("")
+			a.tgPassDraft.Set("")
+			a.tgAuthorized.Set(true)
+			a.refreshTelegramState()
+			a.setTelegramFeedback("Telegram 登录成功。点「同步」或下次打开时将增量补齐 Saved Messages。")
+		}
+		a.finishTelegramOp()
+		a.maybeDownloadSelectedThumb()
+		a.startTelegramThumbPrefetch()
+	})
+}
+
+func (a *app) startTelegramQRLogin() {
+	if a.tgOp.login != nil {
+		a.setTelegramFeedback("Telegram 登录已在进行中。")
+		return
+	}
+	if a.cfg.TelegramAPIID <= 0 {
+		a.setTelegramFeedback("Telegram 登录失败：先在上方保存 api_id/api_hash。")
+		return
+	}
+	ctx, ok := a.beginTelegramOp(tgOpLogin)
+	if !ok {
+		return
+	}
+	apiID := a.cfg.TelegramAPIID
+	sessionPath := a.telegramSessionPath()
+	login := &telegramLogin{cancel: a.tgOp.cancel, codeCh: make(chan string, 1), passCh: make(chan string, 1)}
+	a.tgOp.setLogin(login)
+	a.tgQRImage.Set("")
+	a.tgStep.Set(tgStepIdle)
+	a.setTelegramFeedback("正在连接 Telegram 并生成登录二维码…")
+	cx := a.cx
+	go func() {
+		hash, herr := a.telegramHash()
+		if herr != nil {
+			a.finishTelegramLogin(ctx, herr)
+			return
+		}
+		storage, serr := a.telegramStorageAt(sessionPath, true)
+		if serr != nil {
+			a.finishTelegramLogin(ctx, fmt.Errorf("保存登录会话失败：%w", serr))
+			return
+		}
+		runErr := telegramQRAuth(ctx, apiID, hash, storage,
+			func(dataURL string) error {
+				cx.Post(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					a.tgQRImage.Set(dataURL)
+					a.tgStep.Set(tgStepQR)
+					a.setTelegramFeedback("用已登录的 Telegram 扫描二维码（Telegram → 设置 → 设备 → 关联设备）。")
+				})
+				return nil
+			},
+			func(pctx context.Context) (string, error) {
+				cx.Post(func() {
+					a.tgStep.Set(tgStepPassword)
+					a.setTelegramFeedback("该账号开启了两步验证，请输入两步验证密码。")
+				})
+				select {
+				case pw := <-login.passCh:
+					return pw, nil
+				case <-pctx.Done():
+					return "", pctx.Err()
+				}
+			},
+		)
+		a.finishTelegramLogin(ctx, runErr)
+	}()
+}
+
+var telegramQRAuth func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error = telegramLiveQRAuth
+
+func telegramLiveQRAuth(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
+	dispatcher := tg.NewUpdateDispatcher()
+	loggedIn := qrlogin.OnLoginToken(dispatcher)
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, UpdateHandler: dispatcher})
+	return client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if st.Authorized {
+			return nil
+		}
+		q := qrlogin.NewQR(client.API(), apiID, apiHash, qrlogin.Options{Migrate: client.MigrateTo, Password: password})
+		_, err = q.Auth(ctx, loggedIn, func(_ context.Context, token qrlogin.Token) error {
+			dataURL, err := telegramQRDataURL(token)
+			if err != nil {
+				return err
+			}
+			return show(dataURL)
+		})
+		return err
+	})
+}
+
+func telegramQRDataURL(token qrlogin.Token) (string, error) {
+	img, err := token.Image(qr.M)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("data:image/png;base64,")
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	if err := png.Encode(enc, img); err != nil {
+		return "", err
+	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
 }
 
 func (a *app) submitTelegramCode() {
@@ -584,6 +965,7 @@ func (a *app) submitTelegramPassword() {
 
 func (a *app) cancelTelegramLogin() {
 	a.tgOp.cancelLogin()
+	a.tgQRImage.Set("")
 	a.tgStep.Set(tgStepIdle)
 	a.setTelegramFeedback("已取消 Telegram 登录。")
 }
@@ -1030,6 +1412,104 @@ func telegramLiveThumbFetch(ctx context.Context, apiID int, apiHash string, stor
 		return nil, runErr
 	}
 	return data, nil
+}
+
+var telegramOriginalFetch func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) = telegramLiveOriginalFetch
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int64
+	what  string
+}
+
+func (w *limitedBuffer) Write(p []byte) (int, error) {
+	if int64(w.buf.Len())+int64(len(p)) > w.limit {
+		return 0, fmt.Errorf("telegram %s exceeds %d bytes", w.what, w.limit)
+	}
+	return w.buf.Write(p)
+}
+
+func telegramLiveOriginalFetch(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
+	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
+	var data []byte
+	runErr := client.Run(ctx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			return errTelegramNotLoggedIn
+		}
+		resp, err := client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
+		if err != nil {
+			return err
+		}
+		msgs, _, _ := telegramHistoryMessages(resp)
+		var found *tg.Message
+		for _, m := range msgs {
+			if m.ID == msgID {
+				found = m
+				break
+			}
+		}
+		if found == nil {
+			return errors.New("telegram message not found")
+		}
+		loc, ok := telegramsrc.TelegramOriginalLocation(found)
+		if !ok {
+			return errors.New("telegram message has no downloadable original")
+		}
+		w := &limitedBuffer{limit: telegramOriginalMaxBytes, what: "original"}
+		if _, err := client.Download(loc).Stream(ctx, w); err != nil {
+			return err
+		}
+		if w.buf.Len() == 0 {
+			return errors.New("telegram original empty")
+		}
+		data = w.buf.Bytes()
+		return nil
+	})
+	if runErr != nil {
+		return nil, runErr
+	}
+	return data, nil
+}
+
+func (a *app) downloadTelegramOriginal(ctx context.Context, apiID int, externalID, mime string) (string, error) {
+	if apiID <= 0 {
+		return "", errors.New("telegram api_id missing")
+	}
+	msgID, err := strconv.Atoi(externalID)
+	if err != nil || msgID <= 0 {
+		return "", errors.New("telegram message id invalid")
+	}
+	hash, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash)
+	if err != nil {
+		return "", err
+	}
+	if !ok || strings.TrimSpace(hash) == "" {
+		return "", errors.New("telegram api_hash missing")
+	}
+	storage, err := a.telegramStorageAt(a.telegramSessionPath(), false)
+	if err != nil {
+		return "", err
+	}
+	data, err := telegramOriginalFetch(ctx, apiID, strings.TrimSpace(hash), storage, msgID)
+	if err != nil {
+		return "", err
+	}
+	if len(data) == 0 || len(data) > telegramOriginalMaxBytes {
+		return "", fmt.Errorf("telegram original size %d out of range", len(data))
+	}
+	dir := filepath.Join(a.cx.DataDir(), "media")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := telegramOriginalPath(dir, msgID, mime)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, externalID string) (string, error) {

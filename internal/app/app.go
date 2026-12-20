@@ -77,6 +77,13 @@ type app struct {
 	tgThumbKey          string
 	tgThumbCancel       context.CancelFunc
 	tgThumbSeq          int
+	tgOriginalBusy      *core.Signal[bool]
+	tgOriginalKey       *core.Signal[string]
+	tgOriginalErrKey    *core.Signal[string]
+	tgOriginalErrMsg    *core.Signal[string]
+	tgOriginalCancel    context.CancelFunc
+	tgOriginalSeq       int
+	tgQRImage           *core.Signal[string]
 	tgPrefetchCancel    context.CancelFunc
 	tgPrefetchSeq       int
 	tgPrefetchBusy      bool
@@ -217,6 +224,11 @@ func Root(cx *core.Scope) core.Node {
 	a.tgPassDraft = core.NewSignal(cx, "")
 	a.tgAPIIDDraft = core.NewSignal(cx, "")
 	a.tgAPIHashDraft = core.NewSignal(cx, "")
+	a.tgOriginalBusy = core.NewSignal(cx, false)
+	a.tgOriginalKey = core.NewSignal(cx, "")
+	a.tgOriginalErrKey = core.NewSignal(cx, "")
+	a.tgOriginalErrMsg = core.NewSignal(cx, "")
+	a.tgQRImage = core.NewSignal(cx, "")
 	if a.cfg.TelegramAPIID > 0 {
 		a.tgAPIIDDraft.Set(fmt.Sprint(a.cfg.TelegramAPIID))
 	}

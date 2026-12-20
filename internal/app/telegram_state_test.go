@@ -31,6 +31,14 @@ func TestTelegramAccountState(t *testing.T) {
 			showLoginForm: true,
 		},
 		{
+			name:          "waiting qr",
+			account:       telegramAccount{credsSaved: true, apiID: 123, step: tgStepQR},
+			stateText:     "登录进行中：用已登录的 Telegram 扫描二维码。",
+			title:         "等待扫码",
+			rail:          "等待扫码",
+			showLoginForm: true,
+		},
+		{
 			name:          "waiting code",
 			account:       telegramAccount{credsSaved: true, apiID: 123, step: tgStepCode},
 			stateText:     "登录进行中：等待输入 Telegram 验证码。",

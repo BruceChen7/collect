@@ -331,6 +331,58 @@ func TelegramThumbLocation(msg *tg.Message) (tg.InputFileLocationClass, bool) {
 	return nil, false
 }
 
+func TelegramOriginalLocation(msg *tg.Message) (tg.InputFileLocationClass, bool) {
+	if msg == nil {
+		return nil, false
+	}
+	switch v := msg.Media.(type) {
+	case *tg.MessageMediaPhoto:
+		ph, ok := v.Photo.(*tg.Photo)
+		if !ok {
+			return nil, false
+		}
+		size, ok := largestPhotoType(ph.Sizes)
+		if !ok {
+			return nil, false
+		}
+		return &tg.InputPhotoFileLocation{
+			ID: ph.ID, AccessHash: ph.AccessHash, FileReference: ph.FileReference, ThumbSize: size,
+		}, true
+	case *tg.MessageMediaDocument:
+		doc, ok := v.Document.(*tg.Document)
+		if !ok {
+			return nil, false
+		}
+		return &tg.InputDocumentFileLocation{
+			ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
+		}, true
+	}
+	return nil, false
+}
+
+func largestPhotoType(sizes []tg.PhotoSizeClass) (string, bool) {
+	bestType, bestArea := "", 0
+	for _, s := range sizes {
+		var typ string
+		var w, h int
+		switch ps := s.(type) {
+		case *tg.PhotoSize:
+			typ, w, h = ps.Type, ps.W, ps.H
+		case *tg.PhotoSizeProgressive:
+			typ, w, h = ps.Type, ps.W, ps.H
+		default:
+			continue
+		}
+		if typ == "" || w <= 0 || h <= 0 {
+			continue
+		}
+		if area := w * h; area > bestArea {
+			bestType, bestArea = typ, area
+		}
+	}
+	return bestType, bestType != ""
+}
+
 func chooseThumbSize(sizes []tg.PhotoSizeClass) (string, bool) {
 	bestType := ""
 	bestArea := 0

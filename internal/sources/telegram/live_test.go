@@ -511,3 +511,39 @@ func TestMapTelegramMessageWebPagePreview(t *testing.T) {
 		t.Fatalf("pending = %+v ok=%v", it, ok)
 	}
 }
+
+func TestTelegramOriginalLocation(t *testing.T) {
+	photo := &tg.Message{ID: 51, Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{
+		ID: 1, AccessHash: 2, FileReference: []byte("ref"),
+		Sizes: []tg.PhotoSizeClass{
+			&tg.PhotoSize{Type: "m", W: 320, H: 240},
+			&tg.PhotoSize{Type: "x", W: 800, H: 600},
+			&tg.PhotoSizeProgressive{Type: "y", W: 1280, H: 960},
+		},
+	}}}
+	loc, ok := TelegramOriginalLocation(photo)
+	if !ok {
+		t.Fatal("photo original location missing")
+	}
+	pl, isPhoto := loc.(*tg.InputPhotoFileLocation)
+	if !isPhoto || pl.ID != 1 || pl.AccessHash != 2 || string(pl.FileReference) != "ref" || pl.ThumbSize != "y" {
+		t.Fatalf("photo location = %#v", loc)
+	}
+
+	doc := &tg.Message{ID: 52, Media: &tg.MessageMediaDocument{Document: &tg.Document{
+		ID: 7, AccessHash: 8, FileReference: []byte("dref"), MimeType: "image/png",
+	}}}
+	loc, ok = TelegramOriginalLocation(doc)
+	if !ok {
+		t.Fatal("document original location missing")
+	}
+	dl, isDoc := loc.(*tg.InputDocumentFileLocation)
+	if !isDoc || dl.ID != 7 || dl.AccessHash != 8 || string(dl.FileReference) != "dref" || dl.ThumbSize != "" {
+		t.Fatalf("document location = %#v", loc)
+	}
+
+	web := &tg.Message{ID: 53, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{URL: "https://example.com"}}}
+	if loc, ok := TelegramOriginalLocation(web); ok || loc != nil {
+		t.Fatalf("webpage location = %#v ok=%v, want none", loc, ok)
+	}
+}
