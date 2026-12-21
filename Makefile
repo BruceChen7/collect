@@ -28,10 +28,15 @@ install-macos:
 	src="dist/collect-$$version-$$target/$$name.app"; \
 	if [ ! -d "$$src" ]; then echo "install-macos: 构建产物不存在：$$src" >&2; exit 1; fi; \
 	dest="$(MACOS_INSTALL_DIR)/$$name.app"; \
+	stage="$(MACOS_INSTALL_DIR)/.$$name.app.stage.$$$$"; \
+	backup="$(MACOS_INSTALL_DIR)/.$$name.app.backup.$$$$"; \
 	mkdir -p "$(MACOS_INSTALL_DIR)"; \
-	rm -rf "$$dest"; \
-	ditto "$$src" "$$dest"; \
-	xattr -dr com.apple.quarantine "$$dest" 2>/dev/null || true; \
+	rm -rf "$$stage" "$$backup"; \
+	ditto "$$src" "$$stage"; \
+	xattr -dr com.apple.quarantine "$$stage" 2>/dev/null || true; \
+	if [ -d "$$dest" ]; then mv "$$dest" "$$backup"; fi; \
+	mv "$$stage" "$$dest"; \
+	rm -rf "$$backup"; \
 	if [ -x "$(LSREGISTER)" ]; then "$(LSREGISTER)" -f "$$dest"; fi; \
 	if command -v mdimport >/dev/null 2>&1; then mdimport "$$dest" >/dev/null 2>&1 || true; fi; \
 	echo "已安装 $$dest"; \
