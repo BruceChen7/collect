@@ -197,6 +197,16 @@ func (a *app) setTelegramFeedback(msg string) {
 	a.setPaneFeedback(settingsui.PaneTelegram, msg)
 }
 
+func (a *app) setTelegramSyncFeedback(msg string) {
+	if a.settingsMsgPane.Get() != settingsui.PaneTelegram {
+		return
+	}
+	if !strings.HasPrefix(a.settingsMsg.Get(), "Telegram 同步完成：") {
+		return
+	}
+	a.setPaneFeedback(settingsui.PaneTelegram, msg)
+}
+
 func (a *app) setRSSFeedFeedback(msg string) {
 	a.status.Set(msg)
 	a.rssFeedMsg.Set(msg)
