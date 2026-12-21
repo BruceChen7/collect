@@ -325,9 +325,7 @@ func Root(cx *core.Scope) core.Node {
 	})
 	a.startXPreviewEnrichment()
 	a.startRSSEnrichment()
-	if it := a.selected.Get(); it != nil {
-		a.maybeDownloadTelegramThumb(*it)
-	}
+	a.maybeDownloadSelectedThumb()
 	if autoRSSOnLaunch {
 		a.syncRSS(true)
 	}

@@ -292,19 +292,24 @@ func TelegramThumbLocation(msg *tg.Message) (tg.InputFileLocationClass, bool) {
 		if !ok {
 			return nil, false
 		}
-		thumb, ok := chooseThumbSize(ph.Sizes)
+		size, ok := largestPhotoType(ph.Sizes)
 		if !ok {
 			return nil, false
 		}
 		return &tg.InputPhotoFileLocation{
-			ID: ph.ID, AccessHash: ph.AccessHash, FileReference: ph.FileReference, ThumbSize: thumb,
+			ID: ph.ID, AccessHash: ph.AccessHash, FileReference: ph.FileReference, ThumbSize: size,
 		}, true
 	case *tg.MessageMediaDocument:
 		doc, ok := v.Document.(*tg.Document)
 		if !ok {
 			return nil, false
 		}
-		thumb, ok := chooseThumbSize(doc.Thumbs)
+		if strings.HasPrefix(doc.MimeType, "image/") {
+			return &tg.InputDocumentFileLocation{
+				ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
+			}, true
+		}
+		thumb, ok := largestPhotoType(doc.Thumbs)
 		if !ok {
 			return nil, false
 		}
@@ -320,12 +325,12 @@ func TelegramThumbLocation(msg *tg.Message) (tg.InputFileLocationClass, bool) {
 		if !ok {
 			return nil, false
 		}
-		thumb, ok := chooseThumbSize(photo.Sizes)
+		size, ok := largestPhotoType(photo.Sizes)
 		if !ok {
 			return nil, false
 		}
 		return &tg.InputPhotoFileLocation{
-			ID: photo.ID, AccessHash: photo.AccessHash, FileReference: photo.FileReference, ThumbSize: thumb,
+			ID: photo.ID, AccessHash: photo.AccessHash, FileReference: photo.FileReference, ThumbSize: size,
 		}, true
 	}
 	return nil, false
@@ -356,6 +361,22 @@ func TelegramOriginalLocation(msg *tg.Message) (tg.InputFileLocationClass, bool)
 		return &tg.InputDocumentFileLocation{
 			ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
 		}, true
+	case *tg.MessageMediaWebPage:
+		page, ok := v.Webpage.(*tg.WebPage)
+		if !ok {
+			return nil, false
+		}
+		photo, ok := page.Photo.(*tg.Photo)
+		if !ok {
+			return nil, false
+		}
+		size, ok := largestPhotoType(photo.Sizes)
+		if !ok {
+			return nil, false
+		}
+		return &tg.InputPhotoFileLocation{
+			ID: photo.ID, AccessHash: photo.AccessHash, FileReference: photo.FileReference, ThumbSize: size,
+		}, true
 	}
 	return nil, false
 }
@@ -381,32 +402,6 @@ func largestPhotoType(sizes []tg.PhotoSizeClass) (string, bool) {
 		}
 	}
 	return bestType, bestType != ""
-}
-
-func chooseThumbSize(sizes []tg.PhotoSizeClass) (string, bool) {
-	bestType := ""
-	bestArea := 0
-	for _, s := range sizes {
-		ps, ok := s.(*tg.PhotoSize)
-		if !ok || ps.W <= 0 || ps.H <= 0 {
-			continue
-		}
-		if ps.Type == "m" {
-			return "m", true
-		}
-		if area := ps.W * ps.H; bestType == "" || area < bestArea {
-			bestType, bestArea = ps.Type, area
-		}
-	}
-	if bestType != "" {
-		return bestType, true
-	}
-	for _, s := range sizes {
-		if ps, ok := s.(*tg.PhotoSizeProgressive); ok && ps.Type != "" {
-			return ps.Type, true
-		}
-	}
-	return "", false
 }
 
 func largestPhotoSize(sizes []tg.PhotoSizeClass) (int, int) {

@@ -387,7 +387,7 @@ func TestTelegramThumbLocation(t *testing.T) {
 		t.Fatal("photo location missing")
 	}
 	pl, isPhoto := loc.(*tg.InputPhotoFileLocation)
-	if !isPhoto || pl.ThumbSize != "m" || pl.ID != 10 || pl.AccessHash != 20 {
+	if !isPhoto || pl.ThumbSize != "x" || pl.ID != 10 || pl.AccessHash != 20 {
 		t.Fatalf("photo loc = %+v", loc)
 	}
 
@@ -400,8 +400,24 @@ func TestTelegramThumbLocation(t *testing.T) {
 		t.Fatal("document location missing")
 	}
 	dl, isDoc := loc.(*tg.InputDocumentFileLocation)
-	if !isDoc || dl.ThumbSize != "s" || dl.ID != 30 {
+	if !isDoc || dl.ThumbSize != "" || dl.ID != 30 {
 		t.Fatalf("doc loc = %+v", loc)
+	}
+
+	videoMsg := &tg.Message{ID: 4, Media: &tg.MessageMediaDocument{Document: &tg.Document{
+		ID: 50, AccessHash: 60, FileReference: []byte("vref"), MimeType: "video/mp4",
+		Thumbs: []tg.PhotoSizeClass{
+			&tg.PhotoSize{Type: "s", W: 90, H: 90},
+			&tg.PhotoSize{Type: "m", W: 320, H: 180},
+		},
+	}}}
+	loc, ok = TelegramThumbLocation(videoMsg)
+	if !ok {
+		t.Fatal("video location missing")
+	}
+	dl, isDoc = loc.(*tg.InputDocumentFileLocation)
+	if !isDoc || dl.ThumbSize != "m" || dl.ID != 50 {
+		t.Fatalf("video loc = %+v", loc)
 	}
 
 	if _, ok := TelegramThumbLocation(&tg.Message{ID: 3}); ok {
@@ -412,10 +428,10 @@ func TestTelegramThumbLocation(t *testing.T) {
 	}
 }
 
-func TestChooseThumbSizeVariants(t *testing.T) {
+func TestLargestPhotoTypeVariants(t *testing.T) {
 	ps := func(typ string, w, h int) tg.PhotoSizeClass { return &tg.PhotoSize{Type: typ, W: w, H: h} }
-	prog := func(typ string, w int) tg.PhotoSizeClass {
-		return &tg.PhotoSizeProgressive{Type: typ, W: w, Sizes: []int{1}}
+	prog := func(typ string, w, h int) tg.PhotoSizeClass {
+		return &tg.PhotoSizeProgressive{Type: typ, W: w, H: h, Sizes: []int{1}}
 	}
 	cases := []struct {
 		name  string
@@ -423,16 +439,16 @@ func TestChooseThumbSizeVariants(t *testing.T) {
 		want  string
 		ok    bool
 	}{
-		{"smallest without m", []tg.PhotoSizeClass{ps("x", 1280, 960), ps("s", 90, 90)}, "s", true},
-		{"m preferred", []tg.PhotoSizeClass{ps("s", 90, 90), ps("x", 1280, 960), ps("m", 320, 240)}, "m", true},
-		{"progressive only", []tg.PhotoSizeClass{prog("y", 800), prog("x", 320)}, "y", true},
+		{"largest photo size", []tg.PhotoSizeClass{ps("x", 1280, 960), ps("s", 90, 90)}, "x", true},
+		{"progressive largest wins", []tg.PhotoSizeClass{ps("s", 90, 90), ps("x", 800, 600), prog("y", 1280, 960)}, "y", true},
+		{"stripped ignored", []tg.PhotoSizeClass{ps("s", 90, 90), &tg.PhotoStrippedSize{Type: "i"}}, "s", true},
 		{"empty", nil, "", false},
 		{"empty slice", []tg.PhotoSizeClass{}, "", false},
 	}
 	for _, c := range cases {
-		got, ok := chooseThumbSize(c.sizes)
+		got, ok := largestPhotoType(c.sizes)
 		if got != c.want || ok != c.ok {
-			t.Errorf("%s: chooseThumbSize = %q,%v want %q,%v", c.name, got, ok, c.want, c.ok)
+			t.Errorf("%s: largestPhotoType = %q,%v want %q,%v", c.name, got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -489,7 +505,7 @@ func TestMapTelegramMessageWebPagePreview(t *testing.T) {
 		t.Fatal("webpage thumbnail location missing")
 	}
 	pl, isPhoto := loc.(*tg.InputPhotoFileLocation)
-	if !isPhoto || pl.ID != 11 || pl.AccessHash != 22 || pl.ThumbSize != "m" {
+	if !isPhoto || pl.ID != 11 || pl.AccessHash != 22 || pl.ThumbSize != "x" {
 		t.Fatalf("location = %+v", loc)
 	}
 
@@ -542,8 +558,27 @@ func TestTelegramOriginalLocation(t *testing.T) {
 		t.Fatalf("document location = %#v", loc)
 	}
 
-	web := &tg.Message{ID: 53, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{URL: "https://example.com"}}}
-	if loc, ok := TelegramOriginalLocation(web); ok || loc != nil {
-		t.Fatalf("webpage location = %#v ok=%v, want none", loc, ok)
+	web := &tg.Message{ID: 53, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{
+		URL: "https://example.com",
+		Photo: &tg.Photo{
+			ID: 9, AccessHash: 10, FileReference: []byte("wref"),
+			Sizes: []tg.PhotoSizeClass{
+				&tg.PhotoSize{Type: "m", W: 320, H: 240},
+				&tg.PhotoSizeProgressive{Type: "y", W: 1280, H: 960},
+			},
+		},
+	}}}
+	loc, ok = TelegramOriginalLocation(web)
+	if !ok {
+		t.Fatal("webpage original location missing")
+	}
+	pl, isPhoto = loc.(*tg.InputPhotoFileLocation)
+	if !isPhoto || pl.ID != 9 || pl.AccessHash != 10 || pl.ThumbSize != "y" {
+		t.Fatalf("webpage location = %#v", loc)
+	}
+
+	noPhotoWeb := &tg.Message{ID: 54, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{URL: "https://example.com"}}}
+	if loc, ok := TelegramOriginalLocation(noPhotoWeb); ok || loc != nil {
+		t.Fatalf("webpage without photo location = %#v ok=%v, want none", loc, ok)
 	}
 }

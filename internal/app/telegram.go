@@ -32,8 +32,8 @@ const (
 
 	telegramOpTimeout        = 10 * time.Minute
 	telegramDeleteTimeout    = 60 * time.Second
-	telegramThumbTimeout     = 60 * time.Second
-	telegramThumbMaxBytes    = 4 << 20
+	telegramThumbTimeout     = 2 * time.Minute
+	telegramThumbMaxBytes    = 32 << 20
 	telegramOriginalTimeout  = 2 * time.Minute
 	telegramOriginalMaxBytes = 32 << 20
 	telegramReconcileTimeout = 3 * time.Minute
@@ -72,14 +72,28 @@ func isTelegramOriginalPath(path string) bool {
 	return strings.Contains(filepath.Base(path), "-full.")
 }
 
-func telegramOriginalEligible(it model.Item) bool {
-	if it.Source != model.SourceTelegram || it.Kind != model.KindImage || len(it.Media) == 0 {
+func telegramOriginalMediaEligible(it model.Item) bool {
+	if it.Source != model.SourceTelegram || len(it.Media) == 0 {
 		return false
 	}
-	if !strings.HasPrefix(it.Media[0].MIME, "image/") {
+	if it.Kind != model.KindImage && it.Kind != model.KindLink {
+		return false
+	}
+	return strings.HasPrefix(it.Media[0].MIME, "image/")
+}
+
+func telegramOriginalEligible(it model.Item) bool {
+	if !telegramOriginalMediaEligible(it) {
 		return false
 	}
 	return it.Media[0].LocalPath != "" && !isTelegramOriginalPath(it.Media[0].LocalPath)
+}
+
+func telegramMediaPath(mediaDir string, msgID int, it model.Item) string {
+	if telegramOriginalMediaEligible(it) {
+		return telegramOriginalPath(mediaDir, msgID, it.Media[0].MIME)
+	}
+	return telegramThumbPath(mediaDir, msgID)
 }
 
 func cachedTelegramThumbPath(mediaDir string, it model.Item) string {
@@ -1138,9 +1152,33 @@ func (a *app) saveTelegramCreds() {
 }
 
 func (a *app) maybeDownloadSelectedThumb() {
-	if it := a.selected.Get(); it != nil {
-		a.maybeDownloadTelegramThumb(*it)
+	it := a.selected.Get()
+	if it == nil {
+		return
 	}
+	a.maybeDownloadTelegramThumb(*it)
+	a.maybeUpgradeTelegramOriginal(*it)
+}
+
+func (a *app) maybeUpgradeTelegramOriginal(it model.Item) {
+	if !telegramOriginalEligible(it) {
+		return
+	}
+	msgID, err := strconv.Atoi(it.ExternalID)
+	if err != nil || msgID <= 0 {
+		return
+	}
+	mediaDir := filepath.Join(a.cx.DataDir(), "media")
+	if it.Media[0].LocalPath != telegramThumbPath(mediaDir, msgID) {
+		return
+	}
+	if a.tgOriginalErrKey.Get() == it.Key() {
+		return
+	}
+	if !a.canLoadTelegramOriginal(it) {
+		return
+	}
+	a.loadSelectedOriginal()
 }
 
 func telegramThumbMediaEligible(it model.Item) bool {
@@ -1181,9 +1219,8 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 	a.tgThumbKey = key
 	cx := a.cx
 	apiID := a.cfg.TelegramAPIID
-	extID := it.ExternalID
 	go func() {
-		path, err := a.downloadTelegramThumbnail(ctx, apiID, extID)
+		path, err := a.downloadTelegramThumbnail(ctx, apiID, it)
 		cx.Post(func() {
 			if seq != a.tgThumbSeq {
 				return
@@ -1330,14 +1367,14 @@ func (a *app) startTelegramThumbPrefetch() {
 				end := min(start+batchSize, len(candidates))
 				chunk := candidates[start:end]
 				ids := make([]int, 0, len(chunk))
-				keys := make(map[int]string, len(chunk))
+				byID := make(map[int]model.Item, len(chunk))
 				for _, it := range chunk {
 					id, err := strconv.Atoi(it.ExternalID)
 					if err != nil || id <= 0 {
 						continue
 					}
 					ids = append(ids, id)
-					keys[id] = it.Key()
+					byID[id] = it
 				}
 				data, err := telegramThumbFetchMany(ctx, apiID, hash, storage, ids)
 				if len(data) > 0 {
@@ -1347,13 +1384,15 @@ func (a *app) startTelegramThumbPrefetch() {
 							if len(bytes) == 0 || len(bytes) > telegramThumbMaxBytes {
 								continue
 							}
-							path := telegramThumbPath(mediaDir, id)
+							it, ok := byID[id]
+							if !ok {
+								continue
+							}
+							path := telegramMediaPath(mediaDir, id, it)
 							if werr := os.WriteFile(path, bytes, 0o600); werr != nil {
 								continue
 							}
-							if key, ok := keys[id]; ok {
-								batchPaths[key] = path
-							}
+							batchPaths[it.Key()] = path
 						}
 					}
 					if len(batchPaths) > 0 {
@@ -1575,11 +1614,11 @@ func (a *app) downloadTelegramOriginal(ctx context.Context, apiID int, externalI
 	return path, nil
 }
 
-func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, externalID string) (string, error) {
+func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, it model.Item) (string, error) {
 	if apiID <= 0 {
 		return "", errors.New("telegram api_id missing")
 	}
-	msgID, err := strconv.Atoi(externalID)
+	msgID, err := strconv.Atoi(it.ExternalID)
 	if err != nil {
 		return "", err
 	}
@@ -1599,13 +1638,13 @@ func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, external
 		return "", err
 	}
 	if len(data) == 0 || len(data) > telegramThumbMaxBytes {
-		return "", fmt.Errorf("telegram thumbnail size %d out of range", len(data))
+		return "", fmt.Errorf("telegram media size %d out of range", len(data))
 	}
 	dir := filepath.Join(a.cx.DataDir(), "media")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := telegramThumbPath(dir, msgID)
+	path := telegramMediaPath(dir, msgID, it)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
 	}

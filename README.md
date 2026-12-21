@@ -22,7 +22,7 @@ make install-macos                     # 构建并安装 macOS 版到 /Applicati
 
 - **Raindrop**：在「设置」里填 Test token（app.raindrop.io → Settings → Integrations），保存后进系统钥匙串（`cx.Secrets()`），重启仍可读；启动环境变量 `RAINDROP_TOKEN` 仍可作开发覆盖（优先于钥匙串）。点「同步 Raindrop」全量增量拉取（50 条/页，本地合并去重，保留本地星标/已读状态）。
 - **RSS**：首次启动把默认订阅（Hacker News、NSGo Releases，`internal/app/sync.go` 的 `defaultFeeds`）播种进 `settings.json` 的 `feeds`（`feeds_seeded` 标记只播种一次，之后以该列表为准）；在「设置」里管理订阅：添加（URL + 可选标题）、删除（清理该订阅已入库的未星标文章，已星标保留）、OPML 导入（桌面选文件、移动端临时副本）、OPML 导出（`internal/sources/rss` 的 `BuildOPML`/`ParseOPML`）。打开 App 自动轮询一次，侧栏「同步 RSS（本地轮询）」随时手动同步；条件请求校验器（ETag/Last-Modified）按 URL 持久化在 `settings.json`，重启后第二次同步走 304 不重复入库。仅提供摘要或元信息的条目会在入库后后台抓取原文并抽取全文（启动/同步时补齐已有条目，失败保留摘要）；正文以清洗后的 HTML 通过 WebView 富文本渲染（保留图片、链接、表格与静态公式，文本模式兜底）；设置里可开定时轮询（分钟，0=关闭）。
-- **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码），或点「扫码登录」用已登录的 Telegram 扫描二维码登录。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages 并核对已删/已编辑的消息，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片/视频缩略图会在后台预取并显示在列表与详情，详情里可点「加载原图」按需下载并缓存原图到 DataDir 的 `media/`，本地已有缓存会自动复用；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
+- **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码），或点「扫码登录」用已登录的 Telegram 扫描二维码登录。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages 并核对已删/已编辑的消息，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片会在后台预取高清原图并缓存到 DataDir 的 `media/`，视频缩略图也会预取；打开图片详情会自动加载高清原图（旧缩略图缓存会自动升级），加载失败可点「加载原图」重试，本地已有缓存会自动复用；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
 - **YouTube**：官方 YouTube Data API v3 + Google OAuth「桌面应用」客户端（Authorization Code + PKCE，本机 `127.0.0.1` 随机端口回环回调 + 系统浏览器，只读 `youtube.readonly`；不用内嵌 WebView）。默认走内置客户端：发布构建用环境变量 `COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`（或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`）经 `-ldflags "-X collect/internal/app.builtinYouTubeClientID=… -X collect/internal/app.builtinYouTubeClientSecret=…"` 注入（`make release` 自动透传，缺失即失败；本地开发也可直接用同名环境变量）。未注入内置客户端的包（如 `nsgo build` / `make package`）也可以直接用：设置页会自动展开「使用自己的 OAuth 客户端」表单，填自己的 Google Cloud「桌面应用」客户端即可（**必须是「桌面应用」类型**，Web 应用类型不支持随机端口回环）；已注入内置客户端时该表单收在「高级：使用自己的 OAuth 客户端」折叠区，可填自己的 client 覆盖内置的。在「设置 → YouTube」点「连接 YouTube」在浏览器授权，首次会看到「Google 未验证此应用」提示，点「高级 → 继续」即可；refresh token 存钥匙串（`cx.Secrets()`），access token 只在内存。只同步「点赞视频」与勾选的自建播放列表（稍后观看 Watch Later 不在官方 API 开放范围，无法同步）：连接后自动补一次，之后启动 App 自动补一次、侧栏「同步 YouTube」随时手动同步（刷新全部/下拉刷新也包含已连接的 YouTube）；条目以 `videoId` 去重，保留所在列表标签，详情页以 16:9 大封面展示、点封面或「打开原文」跳 YouTube。授权过期/撤销（`invalid_grant`）时提示重新连接，已入库条目保留；断开连接只清凭据、保留条目。
 
 ## 多端同步（可选）
@@ -59,7 +59,7 @@ mise exec -- scripts/verify-release.sh X.Y.Z
 
 ## 已知边界（v1）
 
-- Telegram 直连为「补齐」模式（gotd）：登录后打开 App 自动补一次、点同步增量补齐并核对已删/已编辑消息，非后台实时推送；支持手机验证码 + 两步密码与扫码登录；媒体缩略图自动下载内联预览，详情可点「加载原图」按需下载原图；
+- Telegram 直连为「补齐」模式（gotd）：登录后打开 App 自动补一次、点同步增量补齐并核对已删/已编辑消息，非后台实时推送；支持手机验证码 + 两步密码与扫码登录；图片自动下载高清原图内联预览，视频缩略图自动下载；旧缩略图缓存在打开详情时自动升级，加载失败可点「加载原图」重试；
 - RSS 全文抽取只对仅提供摘要/元信息的条目在后台补抓（启动/同步时逐批补齐，失败保留摘要）；WebView 富文本正文保留静态 HTML、图片、链接与表格，依赖运行时脚本的 MathJax/KaTeX 或原站交互仍需打开原文；定时轮询默认关闭，在设置里填分钟数开启，后台仍受系统电池策略限制；
 - 多设备同步只同步本地状态（见「多端同步」）：不定时轮询、不做实时推送、不恢复已删除条目，同步密钥丢失需清空重配；
 - Raindrop token 默认走设置页存 `cx.Secrets()`（系统钥匙串），环境变量 `RAINDROP_TOKEN` 仅作开发覆盖；平台无安全存储时会在设置页明示；
