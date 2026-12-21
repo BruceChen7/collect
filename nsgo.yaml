@@ -12,6 +12,7 @@ updates:
 
 icon:
   png: assets/Icon.png
+  apple: assets/AppIcon.icns
   android:
     png: assets/icon-android.png
     foreground: assets/icon-fg.png
