@@ -78,17 +78,17 @@ func updateViewState(info core.AppInfo, st updater.State, auto, checking bool) s
 			} else {
 				switch {
 				case st.Available != "":
-					v.StatusTitle = "发现新版本 " + displayUpdateVersion(st.Available)
-					v.StatusDetail = "点击「检查更新」查看版本说明并安装；升级不会改动本机收藏与设置。"
-					v.RailStatus = "有新版 " + displayUpdateVersion(st.Available)
+					available := displayUpdateVersion(st.Available)
+					v.Available = available
+					v.StatusTitle = "发现新版本 " + available
+					v.StatusDetail = "升级只替换应用本体，不会改动本机收藏与设置。"
+					v.RailStatus = "有新版 " + available
 					v.Notes = strings.TrimSpace(st.Notes)
 				case st.LastCheck.IsZero():
 					v.StatusTitle = "尚未检查更新"
-					v.StatusDetail = "每天最多自动检查一次，只请求版本清单，不上传任何数据。"
 					v.RailStatus = updateAutoRail(auto)
 				default:
 					v.StatusTitle = "已是最新版本"
-					v.StatusDetail = "上次检查：" + formatUpdateCheck(st.LastCheck) + "。有新版本时会在此提示。"
 					v.RailStatus = updateAutoRail(auto)
 				}
 			}

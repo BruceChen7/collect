@@ -97,7 +97,7 @@ func openSettingsPane(t *testing.T, app *nsgotest.App, pane string) {
 	case "rss":
 		waitText(t, app, "定时轮询")
 	case "update":
-		waitText(t, app, "在线升级")
+		waitText(t, app, "当前版本")
 	default:
 		waitText(t, app, "Raindrop Test token")
 	}
@@ -419,11 +419,11 @@ func TestSettingsTabKeyboardNavigation(t *testing.T) {
 	app.Key("down")
 	waitText(t, app, "定时轮询")
 	app.Key("down")
-	waitText(t, app, "在线升级")
+	waitText(t, app, "当前版本")
 	app.Key("down")
 	waitText(t, app, "Worker 地址")
 	app.Key("up")
-	waitText(t, app, "在线升级")
+	waitText(t, app, "当前版本")
 	app.Key("up")
 	waitText(t, app, "定时轮询")
 	app.Key("up")
@@ -956,6 +956,10 @@ func TestScreenshotSettings(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.UpdaterState(core.UpdaterState{
+			Managed: core.UpdaterSelf, AutomaticChecks: true,
+			LastCheck: time.Date(2026, 12, 21, 18, 31, 0, 0, time.Local),
+		}),
 	)
 	waitText(t, app, "统一收藏箱")
 	app.Press("id:settingsButton")
@@ -968,12 +972,17 @@ func TestScreenshotSettings(t *testing.T) {
 	waitText(t, app, "定时轮询")
 	app.Screenshot("desktop-settings-rss")
 	app.Press("id:settingsTab-update")
-	waitText(t, app, "在线升级")
+	waitText(t, app, "当前版本")
 	app.Screenshot("desktop-settings-update")
 }
 
 func TestScreenshotMobileSettings(t *testing.T) {
-	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844),
+		nsgotest.UpdaterState(core.UpdaterState{
+			Managed: core.UpdaterSelf, AutomaticChecks: true,
+			LastCheck: time.Date(2026, 12, 21, 18, 31, 0, 0, time.Local),
+		}),
+	)
 	waitText(t, app, "收件箱")
 	app.Press("id:settingsButton")
 	waitText(t, app, "设置")
@@ -993,7 +1002,7 @@ func TestScreenshotMobileSettings(t *testing.T) {
 	app.Press("id:settingsBack")
 	waitText(t, app, "设置")
 	app.Press("id:settingsTab-update")
-	waitText(t, app, "在线升级")
+	waitText(t, app, "当前版本")
 	app.Screenshot("mobile-settings-update")
 }
 
