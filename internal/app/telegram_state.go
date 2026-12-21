@@ -115,6 +115,13 @@ func (o telegramOpState) blocks(busyTelegram bool) bool {
 	return busyTelegram || o.running()
 }
 
+func (o telegramOpState) blocksThumb() bool {
+	if o.login != nil {
+		return true
+	}
+	return o.kind != tgOpNone && o.kind != tgOpSync
+}
+
 func (o *telegramOpState) begin(kind tgOpKind, cancel context.CancelFunc) {
 	o.kind = kind
 	o.cancel = cancel

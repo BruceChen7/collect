@@ -36,6 +36,7 @@ const (
 	telegramThumbMaxBytes    = 4 << 20
 	telegramOriginalTimeout  = 2 * time.Minute
 	telegramOriginalMaxBytes = 32 << 20
+	telegramReconcileTimeout = 3 * time.Minute
 )
 
 var errTelegramNotLoggedIn = errors.New("telegram: not logged in")
@@ -82,10 +83,7 @@ func telegramOriginalEligible(it model.Item) bool {
 }
 
 func cachedTelegramThumbPath(mediaDir string, it model.Item) string {
-	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" {
-		return ""
-	}
-	if it.Kind != model.KindImage && it.Kind != model.KindVideo {
+	if !telegramThumbMediaEligible(it) || it.Media[0].LocalPath != "" {
 		return ""
 	}
 	msgID, err := strconv.Atoi(it.ExternalID)
@@ -244,9 +242,12 @@ func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
 	default:
 		ctx, cancel = context.WithCancel(context.Background())
 	}
-	a.cancelTelegramThumb()
+	if kind != tgOpSync {
+		a.cancelTelegramThumb()
+	}
 	a.cancelTelegramPrefetch()
 	a.cancelTelegramOriginal()
+	a.cancelTelegramReconcile()
 	a.tgOp.begin(kind, cancel)
 	return ctx, true
 }
@@ -383,29 +384,16 @@ func (a *app) syncTelegramLive() bool {
 		if len(items) > 0 {
 			added = a.st.Upsert(items)
 		}
-		updated, removed := 0, 0
-		var reconcileErr error
-		if err == nil {
-			var recon telegramsrc.TelegramReconcile
-			recon, reconcileErr = a.reconcileTelegram(ctx, apiID, sessionPath, existing)
-			if reconcileErr == nil {
-				updated, removed = a.applyTelegramReconcile(existing, recon)
-			}
-		}
-		changed := added > 0 || updated > 0 || removed > 0
 		cx.Post(func() {
-			if changed {
+			if added > 0 {
 				a.refresh()
-				if removed > 0 {
-					a.reconcileSelection()
-				}
 			}
 			switch {
 			case err == nil:
 				next := cursor.advanced(newCursor)
 				a.tgAuthorized.Set(true)
 				a.tgStep.Set(tgStepDone)
-				a.setTelegramFeedback("Telegram 同步完成：" + telegramSyncCounts(len(items), added, updated, removed) + "。" + telegramReconcileWarning(reconcileErr))
+				a.setTelegramFeedback("Telegram 同步完成：" + telegramSyncCounts(len(items), added, 0, 0) + "。")
 				a.startXPreviewEnrichment()
 				go func() {
 					if serr := a.updateSettings(func(s *settings) {
@@ -413,7 +401,7 @@ func (a *app) syncTelegramLive() bool {
 						s.TelegramSyncSeeded = next.seeded
 					}); serr != nil {
 						cx.Post(func() {
-							a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：%s，但同步游标未持久化：%v（下次同步会重新补齐）。", telegramSyncCounts(len(items), added, updated, removed), serr))
+							a.setTelegramFeedback(fmt.Sprintf("Telegram 同步完成：%s，但同步游标未持久化：%v（下次同步会重新补齐）。", telegramSyncCounts(len(items), added, 0, 0), serr))
 							a.finishTelegramOp()
 							a.maybeDownloadSelectedThumb()
 							a.startTelegramThumbPrefetch()
@@ -426,6 +414,7 @@ func (a *app) syncTelegramLive() bool {
 						a.finishTelegramOp()
 						a.maybeDownloadSelectedThumb()
 						a.startTelegramThumbPrefetch()
+						a.startTelegramReconcile(apiID, sessionPath, existing, len(items), added)
 					})
 				}()
 				return
@@ -451,6 +440,44 @@ func (a *app) syncTelegramLive() bool {
 		})
 	}()
 	return true
+}
+
+func (a *app) cancelTelegramReconcile() {
+	if a.tgReconcileCancel != nil {
+		a.tgReconcileCancel()
+		a.tgReconcileCancel = nil
+	}
+	a.tgReconcileSeq++
+}
+
+func (a *app) startTelegramReconcile(apiID int, sessionPath string, existing []model.Item, fetched, added int) {
+	a.cancelTelegramReconcile()
+	seq := a.tgReconcileSeq
+	ctx, cancel := context.WithTimeout(context.Background(), telegramReconcileTimeout)
+	a.tgReconcileCancel = cancel
+	cx := a.cx
+	go func() {
+		recon, err := a.reconcileTelegram(ctx, apiID, sessionPath, existing)
+		cx.Post(func() {
+			if seq != a.tgReconcileSeq {
+				return
+			}
+			cancel()
+			a.tgReconcileCancel = nil
+			if err != nil {
+				a.setTelegramSyncFeedback("Telegram 同步完成：" + telegramSyncCounts(fetched, added, 0, 0) + "。" + telegramReconcileWarning(err))
+				return
+			}
+			updated, removed := a.applyTelegramReconcile(existing, recon)
+			if updated > 0 || removed > 0 {
+				a.refresh()
+				if removed > 0 {
+					a.reconcileSelection()
+				}
+			}
+			a.setTelegramSyncFeedback("Telegram 同步完成：" + telegramSyncCounts(fetched, added, updated, removed) + "。")
+		})
+	}()
 }
 
 func telegramSyncCounts(fetched, added, updated, removed int) string {
@@ -555,7 +582,16 @@ func telegramLiveReconcile(ctx context.Context, apiID int, apiHash string, stora
 var telegramMessagesByID func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) (map[int]*tg.Message, error) = telegramLiveMessagesByID
 
 func telegramLiveMessagesByID(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, ids []int) (map[int]*tg.Message, error) {
-	out := map[int]*tg.Message{}
+	if len(ids) == 0 {
+		return map[int]*tg.Message{}, nil
+	}
+	minExisting := ids[0]
+	for _, id := range ids[1:] {
+		if id < minExisting {
+			minExisting = id
+		}
+	}
+	var out map[int]*tg.Message
 	client := gotdtelegram.NewClient(apiID, apiHash, gotdtelegram.Options{SessionStorage: storage, NoUpdates: true})
 	runErr := client.Run(ctx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
@@ -566,40 +602,18 @@ func telegramLiveMessagesByID(ctx context.Context, apiID int, apiHash string, st
 			return errTelegramNotLoggedIn
 		}
 		api := client.API()
-		for start := 0; start < len(ids); start += 100 {
-			end := min(start+100, len(ids))
-			chunk := ids[start:end]
-			input := make([]tg.InputMessageClass, 0, len(chunk))
-			for _, id := range chunk {
-				input = append(input, &tg.InputMessageID{ID: id})
+		fetch := func(fctx context.Context, _, offsetID, limit int) (telegramsrc.TelegramHistoryPage, error) {
+			resp, err := api.MessagesGetHistory(fctx, &tg.MessagesGetHistoryRequest{
+				Peer: &tg.InputPeerSelf{}, OffsetID: offsetID, Limit: limit,
+			})
+			if err != nil {
+				return telegramsrc.TelegramHistoryPage{}, err
 			}
-			var resp tg.MessagesMessagesClass
-			for retries := 0; ; retries++ {
-				resp, err = api.MessagesGetMessages(ctx, input)
-				if err == nil {
-					break
-				}
-				d, ok := tgerr.AsFloodWait(err)
-				if !ok || retries >= 5 {
-					return err
-				}
-				wait := min(d+time.Second, 120*time.Second)
-				timer := time.NewTimer(wait)
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-					return ctx.Err()
-				}
-			}
-			msgs, _, _ := telegramHistoryMessages(resp)
-			for _, m := range msgs {
-				if m != nil {
-					out[m.ID] = m
-				}
-			}
+			msgs, rawCount, pageMinID := telegramHistoryMessages(resp)
+			return telegramsrc.TelegramHistoryPage{Messages: msgs, RawCount: rawCount, MinID: pageMinID}, nil
 		}
-		return nil
+		out, err = telegramsrc.ScanTelegramHistory(ctx, fetch, minExisting, 100, nil)
+		return err
 	})
 	if runErr != nil {
 		return nil, runErr
@@ -1129,8 +1143,8 @@ func (a *app) maybeDownloadSelectedThumb() {
 	}
 }
 
-func telegramThumbEligible(it model.Item) bool {
-	if it.Source != model.SourceTelegram || len(it.Media) == 0 || it.Media[0].LocalPath != "" || it.Media[0].URL != "" {
+func telegramThumbMediaEligible(it model.Item) bool {
+	if it.Source != model.SourceTelegram || len(it.Media) == 0 {
 		return false
 	}
 	if it.Kind == model.KindImage || it.Kind == model.KindVideo {
@@ -1139,11 +1153,15 @@ func telegramThumbEligible(it model.Item) bool {
 	return it.Kind == model.KindLink && strings.HasPrefix(it.Media[0].MIME, "image/")
 }
 
+func telegramThumbEligible(it model.Item) bool {
+	return telegramThumbMediaEligible(it) && it.Media[0].LocalPath == "" && it.Media[0].URL == ""
+}
+
 func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 	if !telegramThumbEligible(it) {
 		return
 	}
-	if a.tgOp.blocks(a.busyTelegram.Get()) {
+	if a.tgOp.blocksThumb() {
 		return
 	}
 	if !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
@@ -1224,9 +1242,24 @@ func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, 
 			for _, id := range chunk {
 				input = append(input, &tg.InputMessageID{ID: id})
 			}
-			resp, err := client.API().MessagesGetMessages(ctx, input)
-			if err != nil {
-				return err
+			var resp tg.MessagesMessagesClass
+			for retries := 0; ; retries++ {
+				resp, err = client.API().MessagesGetMessages(ctx, input)
+				if err == nil {
+					break
+				}
+				d, ok := tgerr.AsFloodWait(err)
+				if !ok || retries >= 5 {
+					return err
+				}
+				wait := min(d+time.Second, 120*time.Second)
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
 			}
 			msgs, _, _ := telegramHistoryMessages(resp)
 			byID := make(map[int]*tg.Message, len(msgs))
@@ -1379,9 +1412,24 @@ func telegramLiveThumbFetch(ctx context.Context, apiID int, apiHash string, stor
 		if !st.Authorized {
 			return errTelegramNotLoggedIn
 		}
-		resp, err := client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
-		if err != nil {
-			return err
+		var resp tg.MessagesMessagesClass
+		for retries := 0; ; retries++ {
+			resp, err = client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
+			if err == nil {
+				break
+			}
+			d, ok := tgerr.AsFloodWait(err)
+			if !ok || retries >= 5 {
+				return err
+			}
+			wait := min(d+time.Second, 120*time.Second)
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
 		}
 		msgs, _, _ := telegramHistoryMessages(resp)
 		var found *tg.Message
@@ -1440,9 +1488,24 @@ func telegramLiveOriginalFetch(ctx context.Context, apiID int, apiHash string, s
 		if !st.Authorized {
 			return errTelegramNotLoggedIn
 		}
-		resp, err := client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
-		if err != nil {
-			return err
+		var resp tg.MessagesMessagesClass
+		for retries := 0; ; retries++ {
+			resp, err = client.API().MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
+			if err == nil {
+				break
+			}
+			d, ok := tgerr.AsFloodWait(err)
+			if !ok || retries >= 5 {
+				return err
+			}
+			wait := min(d+time.Second, 120*time.Second)
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
 		}
 		msgs, _, _ := telegramHistoryMessages(resp)
 		var found *tg.Message

@@ -87,6 +87,8 @@ type app struct {
 	tgPrefetchCancel    context.CancelFunc
 	tgPrefetchSeq       int
 	tgPrefetchBusy      bool
+	tgReconcileCancel   context.CancelFunc
+	tgReconcileSeq      int
 	xPreviewBusy        bool
 	xPreviewTried       map[string]bool
 	rssEnrichBusy       bool
