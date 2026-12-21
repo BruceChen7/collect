@@ -2208,7 +2208,14 @@ func stubTelegramReconcileNoop(t *testing.T) {
 	t.Cleanup(func() { telegramReconcile = orig })
 }
 
+type telegramItemsSetup func(dataDir string, items []model.Item) []model.Item
+
 func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLiveStub, thumb telegramThumbStub, many ...telegramThumbBatchStub) (*nsgotest.App, string) {
+	t.Helper()
+	return startTelegramSessionAppWith(t, items, live, thumb, many, nil)
+}
+
+func startTelegramSessionAppWith(t *testing.T, items []model.Item, live telegramLiveStub, thumb telegramThumbStub, many []telegramThumbBatchStub, setup telegramItemsSetup) (*nsgotest.App, string) {
 	t.Helper()
 	stubTelegramReconcileNoop(t)
 	origThumb := telegramThumbFetch
@@ -2240,8 +2247,12 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 	root := func(cx *core.Scope) core.Node {
 		dataDir = cx.DataDir()
 		_ = os.MkdirAll(dataDir, 0o755)
-		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil && len(items) > 0 {
-			st.Upsert(items)
+		storeItems := items
+		if setup != nil {
+			storeItems = setup(dataDir, items)
+		}
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil && len(storeItems) > 0 {
+			st.Upsert(storeItems)
 
 			_ = st.Close()
 		}
@@ -2266,7 +2277,7 @@ func startTelegramSessionApp(t *testing.T, items []model.Item, live telegramLive
 	return app, dataDir
 }
 
-func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (*nsgotest.App, string) {
+func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub, legacyThumb ...bool) (*nsgotest.App, string) {
 	t.Helper()
 	items := []model.Item{
 		{
@@ -2281,7 +2292,21 @@ func startTelegramThumbApp(t *testing.T, extID string, stub telegramThumbStub) (
 			Media: []model.Media{{MIME: "image/jpeg", Width: 90, Height: 90}},
 		},
 	}
-	app, dataDir := startTelegramSessionApp(t, items, nil, stub)
+	var setup telegramItemsSetup
+	if len(legacyThumb) > 0 && legacyThumb[0] {
+		setup = func(dataDir string, items []model.Item) []model.Item {
+			mediaDir := filepath.Join(dataDir, "media")
+			_ = os.MkdirAll(mediaDir, 0o700)
+			path := filepath.Join(mediaDir, "telegram-"+extID+".jpg")
+			_ = os.WriteFile(path, []byte{0xff, 0xd8, 0xff, 0xd9}, 0o600)
+			items = append([]model.Item(nil), items...)
+			media := append([]model.Media(nil), items[1].Media...)
+			media[0].LocalPath = path
+			items[1].Media = media
+			return items
+		}
+	}
+	app, dataDir := startTelegramSessionAppWith(t, items, nil, stub, nil, setup)
 	app.Press("id:chipTabs >> text:全部")
 	return app, dataDir
 }
@@ -2321,7 +2346,7 @@ func TestTelegramThumbDownloadSuccess(t *testing.T) {
 	app.Key("j")
 	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "101") != "" })
 	gotPath := storedMediaLocalPath(dataDir, "101")
-	wantPath := filepath.Join(dataDir, "media", "telegram-101.jpg")
+	wantPath := filepath.Join(dataDir, "media", "telegram-101-full.jpg")
 	if gotPath != wantPath {
 		t.Fatalf("LocalPath = %q, want %q", gotPath, wantPath)
 	}
@@ -2408,7 +2433,7 @@ func TestTelegramThumbOversizeNoFile(t *testing.T) {
 	var calls atomic.Int32
 	app, dataDir := startTelegramThumbApp(t, "103", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
 		calls.Add(1)
-		return make([]byte, (4<<20)+1), nil
+		return make([]byte, telegramThumbMaxBytes+1), nil
 	})
 	app.Key("j")
 	app.WaitUntil(3*time.Second, func() bool { return calls.Load() >= 1 })
@@ -2495,9 +2520,9 @@ func TestTelegramMediaSummaryWithoutPreview(t *testing.T) {
 	)
 	waitText(t, app, "没有缩略图的图片")
 	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:缩略图在打开时自动下载（需已登录 Telegram；原图按需）。")
+		return app.Exists("text:高清原图在打开时自动下载（需已登录 Telegram）。")
 	})
-	if hasExactText(app, "上方为内联预览（Telegram 缩略图自动下载，原图按需）。") {
+	if hasExactText(app, "上方为内联预览（Telegram 图片自动加载高清原图）。") {
 		t.Fatal("item without preview still claims inline preview above")
 	}
 	if !hasExactText(app, "图片 · image/jpeg") {
@@ -2794,7 +2819,7 @@ func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "301") != "" })
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:上方为内联预览（Telegram 缩略图自动下载，原图按需）。")
+		return app.Exists("text:上方为内联预览（Telegram 图片自动加载高清原图）。")
 	})
 	if !hasExactText(app, "图片 · image/jpeg · 1200×800") {
 		t.Fatal("media meta should show 1200×800")
@@ -2837,10 +2862,10 @@ func TestTelegramDisplayHelpers(t *testing.T) {
 	if got := kit.MediaMetaLabel(withDims); got != "图片 · image/jpeg · 1200×800" {
 		t.Fatalf("meta with dims = %q", got)
 	}
-	if got := kit.MediaSummaryHint(noPreview); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+	if got := kit.MediaSummaryHint(noPreview); got != "高清原图在打开时自动下载（需已登录 Telegram）。" {
 		t.Fatalf("no-preview hint = %q", got)
 	}
-	if got := kit.MediaSummaryHint(png); got != "上方为内联预览（Telegram 缩略图自动下载，原图按需）。" {
+	if got := kit.MediaSummaryHint(png); got != "上方为内联预览（Telegram 图片自动加载高清原图）。" {
 		t.Fatalf("preview hint = %q", got)
 	}
 	if got := kit.MediaSummaryHint(model.Item{Source: model.SourceRaindrop, Kind: model.KindFile, Media: []model.Media{{MIME: "application/pdf"}}}); got != "该媒体暂无内联预览。" {
@@ -2851,7 +2876,7 @@ func TestTelegramDisplayHelpers(t *testing.T) {
 		t.Fatalf("link preview hint = %q", got)
 	}
 	tgLinkThumb := model.Item{Source: model.SourceTelegram, Kind: model.KindLink, Media: []model.Media{{MIME: "image/jpeg"}}}
-	if got := kit.MediaSummaryHint(tgLinkThumb); got != "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。" {
+	if got := kit.MediaSummaryHint(tgLinkThumb); got != "链接预览图在打开时自动下载（需已登录 Telegram）。" {
 		t.Fatalf("telegram link thumb hint = %q", got)
 	}
 	if got := kit.DomainInitial("例子.com"); got != "例" {
@@ -2974,12 +2999,12 @@ func TestTelegramThumbPrefetchFillsStore(t *testing.T) {
 			t.Fatalf("prefetch missed message %d (got %v)", id, got)
 		}
 	}
-	info, err := os.Stat(filepath.Join(dataDir, "media", "telegram-401.jpg"))
+	info, err := os.Stat(filepath.Join(dataDir, "media", "telegram-401-full.jpg"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("prefetch thumb mode = %o, want 600", perm)
+		t.Fatalf("prefetch image mode = %o, want 600", perm)
 	}
 }
 
@@ -3649,43 +3674,73 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	}
 }
 
-func TestTelegramOriginalDownloadOnDemand(t *testing.T) {
-	thumb := []byte{0xff, 0xd8, 0xff, 0xe0, 1}
+func TestTelegramImageDownloadsHDOnSelection(t *testing.T) {
 	full := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7}
-	var calls atomic.Int32
+	var thumbCalls, originalCalls atomic.Int32
 	origFetch := telegramOriginalFetch
-	telegramOriginalFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
-		calls.Add(1)
-		if msgID != 201 {
-			t.Fatalf("original fetch msgID = %d, want 201", msgID)
-		}
-		return full, nil
+	telegramOriginalFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		originalCalls.Add(1)
+		return nil, errors.New("should not fetch original separately")
 	}
 	t.Cleanup(func() { telegramOriginalFetch = origFetch })
 
-	app, dataDir := startTelegramThumbApp(t, "201", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
-		return thumb, nil
+	app, dataDir := startTelegramThumbApp(t, "201", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
+		thumbCalls.Add(1)
+		if msgID != 201 {
+			t.Fatalf("media fetch msgID = %d, want 201", msgID)
+		}
+		return full, nil
 	})
 	app.Press("text:TG 图片条目")
-	thumbPath := filepath.Join(dataDir, "media", "telegram-201.jpg")
-	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "201") == thumbPath })
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:loadOriginal") })
-	if !app.Exists("id:itemImage") {
-		t.Fatal("detail image preview missing before loading original")
-	}
-
-	app.Press("id:loadOriginal")
 	fullPath := filepath.Join(dataDir, "media", "telegram-201-full.jpg")
 	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "201") == fullPath })
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("original fetch calls = %d, want 1", got)
+	if got := thumbCalls.Load(); got != 1 {
+		t.Fatalf("media fetch calls = %d, want 1", got)
+	}
+	if got := originalCalls.Load(); got != 0 {
+		t.Fatalf("separate original fetch calls = %d, want 0", got)
 	}
 	info, err := os.Stat(fullPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("original file mode = %o, want 600", perm)
+		t.Fatalf("image file mode = %o, want 600", perm)
+	}
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(full) {
+		t.Fatalf("image contents = %q, want stub bytes", data)
+	}
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	if app.Exists("id:loadOriginal") {
+		t.Fatal("HD image still offers load-original button")
+	}
+}
+
+func TestTelegramLegacyThumbAutoUpgradesToOriginal(t *testing.T) {
+	full := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7}
+	var calls atomic.Int32
+	origFetch := telegramOriginalFetch
+	telegramOriginalFetch = func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, msgID int) ([]byte, error) {
+		calls.Add(1)
+		if msgID != 202 {
+			t.Fatalf("original fetch msgID = %d, want 202", msgID)
+		}
+		return full, nil
+	}
+	t.Cleanup(func() { telegramOriginalFetch = origFetch })
+
+	app, dataDir := startTelegramThumbApp(t, "202", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		return nil, errors.New("unexpected thumb fetch")
+	}, true)
+	app.Press("text:TG 图片条目")
+	fullPath := filepath.Join(dataDir, "media", "telegram-202-full.jpg")
+	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "202") == fullPath })
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("original fetch calls = %d, want 1", got)
 	}
 	data, err := os.ReadFile(fullPath)
 	if err != nil {
@@ -3694,11 +3749,13 @@ func TestTelegramOriginalDownloadOnDemand(t *testing.T) {
 	if string(data) != string(full) {
 		t.Fatalf("original contents = %q, want stub bytes", data)
 	}
-	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:loadOriginal") })
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+	if app.Exists("id:loadOriginal") {
+		t.Fatal("upgraded image still offers load-original button")
+	}
 }
 
-func TestTelegramOriginalDownloadErrorShowsAndRetries(t *testing.T) {
-	thumb := []byte{0xff, 0xd8, 0xff, 0xe0, 2}
+func TestTelegramLegacyThumbUpgradeErrorShowsAndRetries(t *testing.T) {
 	full := []byte("full-image-bytes")
 	var calls atomic.Int32
 	origFetch := telegramOriginalFetch
@@ -3710,18 +3767,13 @@ func TestTelegramOriginalDownloadErrorShowsAndRetries(t *testing.T) {
 	}
 	t.Cleanup(func() { telegramOriginalFetch = origFetch })
 
-	app, dataDir := startTelegramThumbApp(t, "202", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
-		return thumb, nil
-	})
+	app, dataDir := startTelegramThumbApp(t, "203", func(_ context.Context, _ int, _ string, _ *telegramsrc.EncryptedSessionStorage, _ int) ([]byte, error) {
+		return nil, errors.New("unexpected thumb fetch")
+	}, true)
 	app.Press("text:TG 图片条目")
-	app.WaitUntil(3*time.Second, func() bool { return storedMediaLocalPath(dataDir, "202") != "" })
-	thumbPath := storedMediaLocalPath(dataDir, "202")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:loadOriginal") })
-
-	app.Press("id:loadOriginal")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:加载原图失败：stub boom") })
-	app.Settle()
-	if got := storedMediaLocalPath(dataDir, "202"); got != thumbPath {
+	thumbPath := filepath.Join(dataDir, "media", "telegram-203.jpg")
+	if got := storedMediaLocalPath(dataDir, "203"); got != thumbPath {
 		t.Fatalf("LocalPath after error = %q, want thumb %q", got, thumbPath)
 	}
 	if !app.Exists("id:loadOriginal") {
@@ -3730,7 +3782,7 @@ func TestTelegramOriginalDownloadErrorShowsAndRetries(t *testing.T) {
 
 	app.Press("id:loadOriginal")
 	app.WaitUntil(3*time.Second, func() bool {
-		return storedMediaLocalPath(dataDir, "202") == filepath.Join(dataDir, "media", "telegram-202-full.jpg")
+		return storedMediaLocalPath(dataDir, "203") == filepath.Join(dataDir, "media", "telegram-203-full.jpg")
 	})
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("original fetch calls = %d, want 2", got)

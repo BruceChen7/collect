@@ -227,14 +227,17 @@ func MediaSummaryHint(it model.Item) string {
 		if it.Kind == model.KindLink {
 			return "上方为链接预览图。"
 		}
-		return "上方为内联预览（Telegram 缩略图自动下载，原图按需）。"
+		return "上方为内联预览（Telegram 图片自动加载高清原图）。"
 	}
 	if it.Source == model.SourceTelegram {
-		if it.Kind == model.KindImage || it.Kind == model.KindVideo {
-			return "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。"
+		if it.Kind == model.KindVideo {
+			return "缩略图在打开时自动下载（需已登录 Telegram）。"
+		}
+		if it.Kind == model.KindImage {
+			return "高清原图在打开时自动下载（需已登录 Telegram）。"
 		}
 		if it.Kind == model.KindLink && len(it.Media) > 0 && strings.HasPrefix(it.Media[0].MIME, "image/") {
-			return "缩略图在打开时自动下载（需已登录 Telegram；原图按需）。"
+			return "链接预览图在打开时自动下载（需已登录 Telegram）。"
 		}
 	}
 	return "该媒体暂无内联预览。"
