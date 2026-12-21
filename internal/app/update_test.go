@@ -28,7 +28,7 @@ func TestUpdateViewState(t *testing.T) {
 			state: updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}},
 			auto:  true,
 			check: func(t *testing.T, v settingsui.UpdateView) {
-				if v.StatusTitle != "尚未检查更新" || v.LastCheck != "尚未检查" || v.RailStatus != "自动检查已开启" {
+				if v.StatusTitle != "尚未检查更新" || v.StatusDetail != "" || v.LastCheck != "尚未检查" || v.RailStatus != "自动检查已开启" {
 					t.Fatalf("fresh = %+v", v)
 				}
 				if !v.CanCheck || !v.CanAuto || !v.Auto {
@@ -55,11 +55,11 @@ func TestUpdateViewState(t *testing.T) {
 			state: updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}, LastCheck: checked},
 			auto:  false,
 			check: func(t *testing.T, v settingsui.UpdateView) {
-				if v.StatusTitle != "已是最新版本" || v.RailStatus != "自动检查已关闭" {
+				if v.StatusTitle != "已是最新版本" || v.StatusDetail != "" || v.RailStatus != "自动检查已关闭" {
 					t.Fatalf("up to date = %+v", v)
 				}
-				if v.LastCheck != "2026-12-16 10:30" || !strings.Contains(v.StatusDetail, "2026-12-16 10:30") {
-					t.Fatalf("last check detail = %+v", v)
+				if v.LastCheck != "2026-12-16 10:30" || v.Available != "" {
+					t.Fatalf("last check = %+v", v)
 				}
 			},
 		},
@@ -71,8 +71,11 @@ func TestUpdateViewState(t *testing.T) {
 			},
 			auto: true,
 			check: func(t *testing.T, v settingsui.UpdateView) {
-				if v.StatusTitle != "发现新版本 v0.2.0" || v.RailStatus != "有新版 v0.2.0" || v.Notes != "修复同步与设置页问题" {
+				if v.StatusTitle != "发现新版本 v0.2.0" || v.Available != "v0.2.0" || v.RailStatus != "有新版 v0.2.0" || v.Notes != "修复同步与设置页问题" {
 					t.Fatalf("available = %+v", v)
+				}
+				if v.StatusDetail != "升级只替换应用本体，不会改动本机收藏与设置。" {
+					t.Fatalf("available detail = %q", v.StatusDetail)
 				}
 				if !v.CanCheck || !v.CanAuto {
 					t.Fatalf("available controls = %+v", v)
@@ -83,8 +86,8 @@ func TestUpdateViewState(t *testing.T) {
 			name:  "available already prefixed",
 			state: updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}, Available: "v0.2.0"},
 			check: func(t *testing.T, v settingsui.UpdateView) {
-				if v.StatusTitle != "发现新版本 v0.2.0" {
-					t.Fatalf("prefixed = %q", v.StatusTitle)
+				if v.StatusTitle != "发现新版本 v0.2.0" || v.Available != "v0.2.0" {
+					t.Fatalf("prefixed = %+v", v)
 				}
 			},
 		},
@@ -319,7 +322,12 @@ func TestSettingsUpdatePaneAvailableState(t *testing.T) {
 	waitText(t, app, "统一收藏箱")
 	openSettingsPane(t, app, "update")
 	waitText(t, app, "发现新版本 v0.2.0")
-	waitText(t, app, "版本说明")
+	waitText(t, app, "下载并安装")
+	waitText(t, app, "查看 v0.2.0 更新内容")
+	if app.Exists("text:修复同步与设置页问题") {
+		t.Fatal("release notes should start collapsed")
+	}
+	app.Press("id:updateNotes")
 	waitText(t, app, "修复同步与设置页问题")
 	waitText(t, app, "有新版 v0.2.0")
 	waitText(t, app, "2026-12-16 10:30")
@@ -343,11 +351,11 @@ func TestSettingsUpdatePaneUnavailableCapability(t *testing.T) {
 			waitText(t, app, "统一收藏箱")
 			openSettingsPane(t, app, "update")
 			waitText(t, app, tc.title)
-			if app.Enabled("id:checkUpdates") {
-				t.Fatal("check button should be disabled without a usable updater")
+			if app.Exists("id:checkUpdates") {
+				t.Fatal("check button should be hidden without a usable updater")
 			}
-			if app.Enabled("id:autoUpdateSwitch") {
-				t.Fatal("auto-check switch should be disabled without a usable updater")
+			if app.Exists("id:autoUpdateSwitch") {
+				t.Fatal("auto-check switch should be hidden without a usable updater")
 			}
 			if len(app.UpdateChecks) != 0 {
 				t.Fatalf("update checks started without capability: %v", app.UpdateChecks)
