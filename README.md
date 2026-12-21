@@ -13,6 +13,7 @@ mise exec -- nsgo dev -target android # Android 设备/模拟器
 mise exec -- nsgo check               # vet（含 catalog 检查）
 mise exec -- nsgo test                # 全部测试（逻辑层 + 界面流程）
 mise exec -- nsgo build -target macos_arm64,android_arm64
+make install-macos                     # 构建并安装 macOS 版到 /Applications（可用 MACOS_INSTALL_DIR 覆盖），供 Raycast 搜索启动
 ```
 
 不装 mise 时可用 `go tool nsgo <命令>`（go.mod 的 `tool` 行已锁定同一版本）。

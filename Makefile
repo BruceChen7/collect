@@ -2,8 +2,11 @@ GO := mise exec -- go
 NSGO := mise exec -- nsgo
 SECRETS_DIR ?= .pi/secrets
 RELEASE_TARGET ?= android_arm64
+MACOS_TARGET ?= macos_arm64
+MACOS_INSTALL_DIR ?= /Applications
+LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: fmt package release
+.PHONY: fmt package install-macos release
 
 ## Format all Go code with gofmt.
 fmt:
@@ -13,6 +16,26 @@ fmt:
 package:
 	$(NSGO) build -target macos_arm64,android_arm64
 	ls -lh dist/releases
+
+## Build and install the macOS app for Raycast/Spotlight search (MACOS_INSTALL_DIR=/Applications).
+install-macos:
+	@set -eu; \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "install-macos: 需要 macOS" >&2; exit 1; fi; \
+	version="$$(awk '$$1 == "version:" {print $$2; exit}' nsgo.yaml)"; \
+	name="$$(awk '$$1 == "name:" {print $$2; exit}' nsgo.yaml)"; \
+	target="$(MACOS_TARGET)"; \
+	$(NSGO) build -target "$$target"; \
+	src="dist/collect-$$version-$$target/$$name.app"; \
+	if [ ! -d "$$src" ]; then echo "install-macos: 构建产物不存在：$$src" >&2; exit 1; fi; \
+	dest="$(MACOS_INSTALL_DIR)/$$name.app"; \
+	mkdir -p "$(MACOS_INSTALL_DIR)"; \
+	rm -rf "$$dest"; \
+	ditto "$$src" "$$dest"; \
+	xattr -dr com.apple.quarantine "$$dest" 2>/dev/null || true; \
+	if [ -x "$(LSREGISTER)" ]; then "$(LSREGISTER)" -f "$$dest"; fi; \
+	if command -v mdimport >/dev/null 2>&1; then mdimport "$$dest" >/dev/null 2>&1 || true; fi; \
+	echo "已安装 $$dest"; \
+	echo "Raycast 搜索 collect 即可找到并启动。"
 
 ## Build, verify, tag and publish the release declared in nsgo.yaml (run on master).
 release:
