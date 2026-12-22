@@ -113,12 +113,18 @@ func View(cx *core.Scope, p Props) core.Node {
 				LabelFunc: starLabel,
 				Style:     core.Style{CornerRadius: 9, Height: core.Pt(30)},
 			},
-			core.View{Style: core.Style{FlexGrow: 1}},
-			ui.IconButton{
-				Icon: lucide.Trash, Label: "删除", TestID: "deleteItem",
-				Size: 30, IconSize: 15, Tint: func() core.Color { return colors.Muted() },
-				OnPress: p.OnDelete,
+			ui.Button{
+				Variant:  ui.ButtonOutline,
+				Icon:     lucide.Trash,
+				Label:    "删除",
+				TestID:   "deleteItem",
+				Side:     30,
+				IconSize: 14,
+				Tint:     func() core.Color { return colors.Muted() },
+				Style:    core.Style{CornerRadius: 9},
+				OnPress:  p.OnDelete,
 			},
+			core.View{Style: core.Style{FlexGrow: 1}},
 		}
 	}
 

@@ -55,7 +55,22 @@ func New() *core.Theme {
 	}
 	t.Light.SetColor("accent-deep", core.RGB(0x0B5FD0))
 	t.Dark.SetColor("accent-deep", core.RGB(0x0B6FD6))
+	t.Light.SetColor("line-soft", core.RGB(0xEFEFEA))
+	t.Dark.SetColor("line-soft", core.RGB(0x2F2F33))
 	return t
+}
+
+func RowSelection(cx *core.Scope) core.Color {
+	p := cx.Palette()
+	return p.Accent.Faded(0.07).Over(p.Background)
+}
+
+func LineSoft(cx *core.Scope) core.Color {
+	p := cx.Palette()
+	if c, ok := p.Color("line-soft"); ok {
+		return c
+	}
+	return p.Border
 }
 
 // SourceColor resolves a source's named theme color reactively.

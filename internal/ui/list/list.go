@@ -50,6 +50,7 @@ type Props struct {
 	SearchRef   *core.Ref
 	SetEditing  func(bool)
 	Filtered    func() []model.Item
+	Count       func(chip string) int
 	SelectedKey func() string
 	SelectKey   func(string)
 	Status      func() string
@@ -61,17 +62,78 @@ type Props struct {
 }
 
 func chipTabs(cx *core.Scope, p Props) core.Node {
-	return ui.Tabs[string]{
-		Variant: ui.TabsUnderline,
-		Label:   "按状态过滤",
-		TestID:  "chipTabs",
+	colors := ui.ColorsOf(cx)
+	count := func(chip string) int {
+		if p.Count == nil {
+			return 0
+		}
+		return p.Count(chip)
+	}
+	option := func(value, label string) ui.Option[string] {
+		return ui.Option[string]{
+			Value: value,
+			Label: label,
+			LabelFunc: func() string {
+				if n := count(value); n > 0 {
+					return fmt.Sprintf("%s %d", label, n)
+				}
+				return label
+			},
+			TestID: "chipTab-" + value,
+			Content: kit.RowView(core.Style{Gap: 5, AlignItems: core.AlignCenter},
+				core.Text{
+					ContentFunc: func() string { return label },
+					MaxLines:    1,
+					StyleFunc: func() core.Style {
+						if p.Chip() == value {
+							return core.Style{FontWeight: core.FontWeightSemibold}
+						}
+						return core.Style{}
+					},
+				},
+				core.Show{
+					When: func() bool { return count(value) > 0 },
+					Then: func(*core.Scope) core.Node {
+						return core.Text{
+							TestID:      "chipCount-" + value,
+							ContentFunc: func() string { return fmt.Sprintf("%d", count(value)) },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								c := colors.Faint()
+								if p.Chip() == value {
+									c = colors.Muted()
+								}
+								return core.Style{FontSize: 11, LineHeight: 16, FontWeight: core.FontWeightMedium, Color: c}
+							},
+						}
+					},
+				},
+			),
+		}
+	}
+	tabs := ui.Tabs[string]{
+		Variant:      ui.TabsUnderline,
+		IndicatorFit: ui.TabsIndicatorContent,
+		Label:        "按状态过滤",
+		TestID:       "chipTabs",
 		Options: []ui.Option[string]{
-			{Value: "unread", Label: "未读"},
-			{Value: "star", Label: "星标"},
-			{Value: "all", Label: "全部条目"},
+			option("unread", "未读"),
+			option("star", "星标"),
+			option("all", "全部条目"),
 		},
 		Value:    p.Chip,
 		OnChange: p.SetChip,
+		TabStyle: core.Style{Padding: core.Symmetric(4, 0), Gap: 5, FontSize: 13, LineHeight: 18},
+		Style:    core.Style{Gap: 20},
+	}
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Margin:  core.Edges{Top: 12},
+				Borders: core.Edges{Bottom: 1}, BorderColor: cx.Palette().Border,
+			}
+		},
+		Children: []core.Node{tabs},
 	}
 }
 
@@ -86,9 +148,18 @@ func Pane(cx *core.Scope, p Props) core.Node {
 			}
 		},
 		Children: []core.Node{
-			kit.Col(core.Style{Padding: core.Symmetric(14, 16), Gap: 10},
+			kit.Col(core.Style{Padding: core.Edges{Top: 16, Left: 16, Right: 16}},
 				kit.RowView(core.Style{AlignItems: core.AlignCenter, Gap: 8},
-					kit.Txt(cx, "收件箱", 20, core.FontWeightBold, colors.Text),
+					core.Text{
+						Content: "收件箱",
+						StyleFunc: func() core.Style {
+							return core.Style{
+								FontSize: 20, LineHeight: 28, FontWeight: core.FontWeightBold,
+								LetterSpacingEm: -0.015, Color: colors.Text(),
+							}
+						},
+					},
+					core.View{Style: core.Style{FlexGrow: 1}},
 					updatedPill(cx, p, "desktopUpdatedAt"),
 				),
 				chipTabs(cx, p),
@@ -167,11 +238,12 @@ func updatedPill(cx *core.Scope, p Props, testID string) core.Node {
 		When: func() bool { return p.UpdatedAt != nil && UpdatedLabel(p.UpdatedAt()) != "" },
 		Then: func(*core.Scope) core.Node {
 			t := kit.Txtf(cx, func() string { return UpdatedLabel(p.UpdatedAt()) }, 11, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
+			t.Style.LineHeight = 16
 			t.TestID = testID
 			return core.View{
 				StyleFunc: func() core.Style {
 					return core.Style{
-						Background: cx.Palette().Surface, CornerRadius: 10,
+						Background: cx.Palette().Surface, CornerRadius: 11,
 						Padding: core.Symmetric(3, 8), AlignItems: core.AlignCenter,
 					}
 				},
@@ -249,7 +321,8 @@ func itemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node {
 			return list[i].Title
 		},
 		EstimatedSize: 98,
-		ListStyle:     core.Style{Padding: core.All(8)},
+		ListStyle:     core.Style{Padding: core.Edges{Top: 4, Right: 8, Bottom: 12, Left: 8}},
+		RowStyle:      core.Style{Padding: core.Edges{Top: 1, Right: 1, Bottom: 1, Left: 1}},
 		OnActivate: func(i int) {
 			list := p.Filtered()
 			if i >= 0 && i < len(list) {
@@ -284,17 +357,37 @@ func desktopRowCell(cx *core.Scope, p Props, row core.ListRow, animated *core.An
 			core.Show{
 				When: func() bool { return desktopGroupStart(p.Filtered(), row.Index()) },
 				Then: func(*core.Scope) core.Node {
+					colors := ui.ColorsOf(cx)
 					return core.View{
-						Style: core.Style{Padding: core.Symmetric(12, 10)},
+						Style: core.Style{
+							Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+							Padding: core.Edges{Top: 12, Right: 10, Bottom: 6, Left: 10},
+						},
 						Children: []core.Node{
 							core.Text{
 								ContentFunc: func() string {
 									return desktopGroupLabel(p.Filtered(), row.Index(), time.Now())
 								},
+								MaxLines: 1,
 								StyleFunc: func() core.Style {
 									return core.Style{
 										FontSize: 11, LineHeight: 16, FontWeight: core.FontWeightSemibold,
-										Color: cx.Palette().TextMuted,
+										Color: colors.Faint(),
+									}
+								},
+							},
+							core.View{StyleFunc: func() core.Style {
+								return core.Style{FlexGrow: 1, Height: core.Pt(1), Background: uikit.LineSoft(cx)}
+							}},
+							core.Text{
+								ContentFunc: func() string {
+									return fmt.Sprintf("%d 条", desktopGroupCount(p.Filtered(), row.Index()))
+								},
+								MaxLines: 1,
+								StyleFunc: func() core.Style {
+									return core.Style{
+										FontSize: 11, LineHeight: 16, FontWeight: core.FontWeightMedium,
+										Color: colors.Faint(),
 									}
 								},
 							},
@@ -323,6 +416,20 @@ func desktopGroupStart(items []model.Item, i int) bool {
 	return !sameLocalDay(items[i-1].SavedAt, items[i].SavedAt)
 }
 
+func desktopGroupCount(items []model.Item, i int) int {
+	if i < 0 || i >= len(items) {
+		return 0
+	}
+	count := 1
+	for j := i + 1; j < len(items); j++ {
+		if !sameLocalDay(items[i].SavedAt, items[j].SavedAt) {
+			break
+		}
+		count++
+	}
+	return count
+}
+
 func desktopGroupLabel(items []model.Item, i int, now time.Time) string {
 	if i < 0 || i >= len(items) {
 		return ""
@@ -342,6 +449,24 @@ func desktopGroupLabel(items []model.Item, i int, now time.Time) string {
 		return fmt.Sprintf("%d年%d月%d日", t.Year(), int(t.Month()), t.Day())
 	}
 	return day
+}
+
+func listSourceGlyph(cx *core.Scope, source model.Source) core.View {
+	iconFn := kit.IconForSource(source)
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 5,
+				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				FlexShrink: core.NoShrink, Background: uikit.SourceTint(cx, source),
+			}
+		},
+		Children: []core.Node{
+			core.Icon{SVG: iconFn(), StyleFunc: func() core.Style {
+				return core.Style{Width: core.Pt(10), Height: core.Pt(10), Color: uikit.SourceColor(cx, source)}
+			}},
+		},
+	}
 }
 
 func desktopItemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedStyle) core.Node {
@@ -368,78 +493,58 @@ func desktopItemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.An
 			}
 		},
 		Style: core.Style{
-			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
-			Width: core.Pct(100), Padding: core.Symmetric(10, 10), CornerRadius: 10,
-			Position: core.Relative, Animated: animated,
+			Direction: core.Row, Gap: 8, AlignItems: core.AlignStart,
+			Width:        core.Pct(100),
+			Padding:      core.Edges{Top: 11, Right: 9, Bottom: 11, Left: 8},
+			CornerRadius: 11, Animated: animated,
 		},
 		StyleFunc: func() core.Style {
-			st := core.Style{
+			if selected() {
+				bg := uikit.RowSelection(cx)
+				return core.Style{
+					Background: bg,
+					Hover:      &core.Style{Background: bg},
+					Active:     &core.Style{Background: bg},
+				}
+			}
+			return core.Style{
 				Hover:  &core.Style{Background: cx.Palette().SurfaceHover},
 				Active: &core.Style{Background: cx.Palette().SurfacePressed},
 			}
-			if selected() {
-				st.Background = cx.Palette().Selection
-			}
-			return st
 		},
 		Children: []core.Node{
-			core.Show{
-				When: selected,
-				Then: func(*core.Scope) core.Node {
-					return core.View{StyleFunc: func() core.Style {
-						return core.Style{
-							Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(12), Bottom: core.Pt(12),
-							Width: core.Pt(3), CornerRadius: 2, Background: cx.Palette().Accent,
-						}
-					}}
-				},
-			},
-			core.Dynamic(func(cx2 *core.Scope) core.Node {
-				it := item()
-				if it.Key() == "" {
-					return nil
-				}
-				return kit.SourceGlyphTile(cx2, it.Source, 22)
-			}),
-			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 3},
-				kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignStart},
-					core.Text{
-						ContentFunc: func() string { return item().Title },
-						MaxLines:    2,
-						StyleFunc: func() core.Style {
-							weight := core.FontWeightNormal
-							if item().Unread {
-								weight = core.FontWeightSemibold
-							}
-							return core.Style{
-								FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
-								FontSize: 14.5, LineHeight: 20, FontWeight: weight, Color: cx.Palette().Text,
-							}
-						},
-					},
-					core.Show{
-						When: func() bool { return item().Starred },
-						Then: func(*core.Scope) core.Node {
-							return core.Icon{SVG: kit.FilledStar(), StyleFunc: func() core.Style {
-								return core.Style{
-									Width: core.Pt(13), Height: core.Pt(13),
-									Margin: core.Edges{Top: 3}, Color: uikit.StarColor(cx),
-								}
-							}}
-						},
-					},
+			core.View{
+				Style: core.Style{Width: core.Pt(6), FlexShrink: core.NoShrink, Padding: core.Edges{Top: 7}},
+				Children: []core.Node{
 					core.Show{
 						When: func() bool { return item().Unread },
 						Then: func(*core.Scope) core.Node {
 							return core.View{StyleFunc: func() core.Style {
 								return core.Style{
 									Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3,
-									Margin: core.Edges{Top: 7}, Background: cx.Palette().Accent,
+									Background: cx.Palette().Accent,
 								}
 							}}
 						},
 					},
-				),
+				},
+			},
+			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 4},
+				core.Text{
+					ContentFunc: func() string { return item().Title },
+					MaxLines:    2,
+					StyleFunc: func() core.Style {
+						weight := core.FontWeightNormal
+						if item().Unread {
+							weight = core.FontWeightSemibold
+						}
+						return core.Style{
+							MinWidth: core.Pt(0),
+							FontSize: 14, LineHeight: 20, FontWeight: weight,
+							LetterSpacingEm: -0.01, Color: cx.Palette().Text,
+						}
+					},
+				},
 				core.Show{
 					When: func() bool {
 						it := item()
@@ -461,25 +566,46 @@ func desktopItemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.An
 						}
 					},
 				},
-				kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 3}},
-					core.Text{
-						ContentFunc: func() string { return kit.RowMeta(item()) },
-						MaxLines:    1,
-						StyleFunc: func() core.Style {
-							return core.Style{
-								FontSize: 11.5, LineHeight: 16, Color: colors.Faint(),
-								FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+				kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 1}},
+					kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter, FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+						core.Dynamic(func(cx2 *core.Scope) core.Node {
+							it := item()
+							if it.Key() == "" {
+								return nil
 							}
+							return listSourceGlyph(cx2, it.Source)
+						}),
+						core.Text{
+							ContentFunc: func() string { return kit.RowMeta(item()) },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								return core.Style{
+									FontSize: 11.5, LineHeight: 16, Color: colors.Muted(),
+									FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+								}
+							},
 						},
-					},
-					core.View{Style: core.Style{FlexGrow: 1}},
-					core.Text{
-						ContentFunc: func() string { return kit.FmtWhen(item().SavedAt) },
-						MaxLines:    1,
-						StyleFunc: func() core.Style {
-							return core.Style{FontSize: 11.5, LineHeight: 16, Color: colors.Faint()}
+					),
+					kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink},
+						core.Show{
+							When: func() bool { return item().Starred },
+							Then: func(*core.Scope) core.Node {
+								return core.Icon{SVG: kit.FilledStar(), StyleFunc: func() core.Style {
+									return core.Style{
+										Width: core.Pt(10), Height: core.Pt(10),
+										Color: uikit.StarColor(cx),
+									}
+								}}
+							},
 						},
-					},
+						core.Text{
+							ContentFunc: func() string { return kit.FmtWhen(item().SavedAt) },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								return core.Style{FontSize: 11.5, LineHeight: 16, Color: colors.Faint()}
+							},
+						},
+					),
 				),
 			),
 			desktopThumb(cx, item),
@@ -497,7 +623,7 @@ func desktopThumb(cx *core.Scope, item func() model.Item) core.Node {
 		return core.View{
 			TestID: "listThumb",
 			Style: core.Style{
-				Width: core.Pt(56), Height: core.Pt(56), CornerRadius: 8, Overflow: core.Hidden,
+				Width: core.Pt(56), Height: core.Pt(56), CornerRadius: 9, Overflow: core.Hidden,
 				FlexShrink: core.NoShrink, Margin: core.Edges{Top: 1},
 				Background: cx2.Palette().Surface,
 			},
@@ -522,6 +648,10 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedS
 		}
 		return list[i]
 	}
+	selected := func() bool {
+		it := item()
+		return it.Key() != "" && p.SelectedKey() == it.Key()
+	}
 	return core.View{
 		TestID: "listRow",
 		OnPress: func(core.PressEvent) {
@@ -532,62 +662,58 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedS
 			}
 		},
 		Style: core.Style{
-			Direction: core.Row, Gap: 10, AlignItems: core.AlignStart,
-			Width:   core.Pct(100),
-			Padding: core.Symmetric(12, 10), CornerRadius: 10,
-			Animated: animated,
+			Direction: core.Row, Gap: 8, AlignItems: core.AlignStart,
+			Width:        core.Pct(100),
+			Padding:      core.Edges{Top: 11, Right: 9, Bottom: 11, Left: 8},
+			CornerRadius: 11, Animated: animated,
 		},
 		StyleFunc: func() core.Style {
-			st := core.Style{
-				Hover:       &core.Style{Background: cx.Palette().SurfaceHover},
-				Active:      &core.Style{Background: cx.Palette().SurfacePressed},
-				Borders:     core.Edges{Bottom: 1},
-				BorderColor: cx.Palette().Border,
+			if selected() {
+				bg := uikit.RowSelection(cx)
+				return core.Style{
+					Background: bg,
+					Hover:      &core.Style{Background: bg},
+					Active:     &core.Style{Background: bg},
+				}
 			}
-			if p.SelectedKey() == item().Key() {
-				st.Background = cx.Palette().Selection
+			return core.Style{
+				Hover:  &core.Style{Background: cx.Palette().SurfaceHover},
+				Active: &core.Style{Background: cx.Palette().SurfacePressed},
 			}
-			return st
 		},
 		Children: []core.Node{
-			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 4},
-				kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignStart},
-					core.Text{
-						ContentFunc: func() string { return item().Title },
-						MaxLines:    2,
-						StyleFunc: func() core.Style {
-							weight := core.FontWeightNormal
-							if item().Unread {
-								weight = core.FontWeightSemibold
-							}
-							return core.Style{
-								FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
-								FontSize: 15, LineHeight: 21, FontWeight: weight, Color: cx.Palette().Text,
-							}
-						},
-					},
-					core.Show{
-						When: func() bool { return item().Starred },
-						Then: func(*core.Scope) core.Node {
-							return core.Icon{
-								SVG: kit.FilledStar(),
-								Style: core.Style{
-									Width: core.Pt(13), Height: core.Pt(13),
-									Margin: core.Edges{Top: 4}, Color: uikit.StarColor(cx),
-								},
-							}
-						},
-					},
+			core.View{
+				Style: core.Style{Width: core.Pt(6), FlexShrink: core.NoShrink, Padding: core.Edges{Top: 7}},
+				Children: []core.Node{
 					core.Show{
 						When: func() bool { return item().Unread },
 						Then: func(*core.Scope) core.Node {
-							return core.View{Style: core.Style{
-								Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4,
-								Margin: core.Edges{Top: 7}, Background: cx.Palette().Accent,
+							return core.View{StyleFunc: func() core.Style {
+								return core.Style{
+									Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3,
+									Background: cx.Palette().Accent,
+								}
 							}}
 						},
 					},
-				),
+				},
+			},
+			kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 4},
+				core.Text{
+					ContentFunc: func() string { return item().Title },
+					MaxLines:    2,
+					StyleFunc: func() core.Style {
+						weight := core.FontWeightNormal
+						if item().Unread {
+							weight = core.FontWeightSemibold
+						}
+						return core.Style{
+							MinWidth: core.Pt(0),
+							FontSize: 14, LineHeight: 20, FontWeight: weight,
+							LetterSpacingEm: -0.01, Color: cx.Palette().Text,
+						}
+					},
+				},
 				core.Show{
 					When: func() bool {
 						it := item()
@@ -602,31 +728,56 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedS
 							MaxLines: 1,
 							StyleFunc: func() core.Style {
 								return core.Style{
-									FontSize: 13, LineHeight: 18, Color: cx.Palette().TextMuted,
+									FontSize: 12.5, LineHeight: 18, Color: cx.Palette().TextMuted,
 									FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
 								}
 							},
 						}
 					},
 				},
-				kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
-					core.Text{
-						ContentFunc: func() string { return kit.RowMeta(item()) },
-						MaxLines:    1,
-						StyleFunc: func() core.Style {
-							return core.Style{
-								FontSize: 11.5, Color: colors.Muted(),
-								FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+				kit.RowView(core.Style{Gap: 8, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 1}},
+					kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter, FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+						core.Dynamic(func(cx2 *core.Scope) core.Node {
+							it := item()
+							if it.Key() == "" {
+								return nil
 							}
+							return listSourceGlyph(cx2, it.Source)
+						}),
+						core.Text{
+							ContentFunc: func() string { return kit.RowMeta(item()) },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								return core.Style{
+									FontSize: 11.5, LineHeight: 16, Color: colors.Muted(),
+									FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+								}
+							},
 						},
-					},
-					core.View{StyleFunc: func() core.Style {
-						return core.Style{Width: core.Pt(2), Height: core.Pt(2), CornerRadius: 1, Background: ui.ColorsOf(cx).Faint()}
-					}},
-					core.View{Style: core.Style{FlexGrow: 1}},
-					kit.Txtf(cx, func() string { return kit.FmtWhen(item().SavedAt) }, 11.5, core.FontWeightNormal, colors.Faint),
+					),
+					kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink},
+						core.Show{
+							When: func() bool { return item().Starred },
+							Then: func(*core.Scope) core.Node {
+								return core.Icon{SVG: kit.FilledStar(), StyleFunc: func() core.Style {
+									return core.Style{
+										Width: core.Pt(10), Height: core.Pt(10),
+										Color: uikit.StarColor(cx),
+									}
+								}}
+							},
+						},
+						core.Text{
+							ContentFunc: func() string { return kit.FmtWhen(item().SavedAt) },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								return core.Style{FontSize: 11.5, LineHeight: 16, Color: colors.Faint()}
+							},
+						},
+					),
 				),
 			),
+			desktopThumb(cx, item),
 		},
 	}
 }
