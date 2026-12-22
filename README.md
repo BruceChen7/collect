@@ -2,12 +2,12 @@
 
 本地优先的统一收藏客户端：把 **Telegram Saved Messages、Raindrop 收藏、RSS 订阅、YouTube 收藏** 收进一个列表，点开可读/查看、可跳原文、可星标、可删除。无后端、无账号体系，数据只存本机。X（Twitter）收藏不在范围（Telegram Saved 里保存的 X 链接仍会抓取公开预览）。
 
-技术栈：[NSGo](https://github.com/nsgo-dev/nsgo)（Go 后端、signals/memos、flexbox，各平台原生绘制），同一套 Go 代码出 macOS 与 Android 两端。依赖由 mise 管理（见 `mise.toml`：Go 1.27.5 + nsgo 0.6.0）。
+技术栈：[NSGo](https://github.com/nsgo-dev/nsgo)（Go 后端、signals/memos、flexbox，各平台原生绘制），同一套 Go 代码出 macOS 与 Android 两端。依赖由 mise 管理（见 `mise.toml`：Go 1.27.5 + nsgo 0.7.0）。
 
 ## 运行
 
 ```sh
-mise install          # 装 Go 1.27.5 与 nsgo 0.6.0（首次）
+mise install          # 装 Go 1.27.5 与 nsgo 0.7.0（首次）
 mise exec -- nsgo dev                 # macOS 本地运行（热重载）
 mise exec -- nsgo dev -target android # Android 设备/模拟器
 mise exec -- nsgo check               # vet（含 catalog 检查）

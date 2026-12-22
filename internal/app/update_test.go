@@ -67,7 +67,7 @@ func TestUpdateViewState(t *testing.T) {
 			name: "self available",
 			state: updater.State{
 				Capability: updater.Capability{Managed: updater.ManagedSelf},
-				Available:  "0.2.0", Notes: "  修复同步与设置页问题\n",
+				Available:  updater.Release{Version: "0.2.0", Notes: updater.Notes{Markdown: "  修复同步与设置页问题\n"}},
 			},
 			auto: true,
 			check: func(t *testing.T, v settingsui.UpdateView) {
@@ -84,7 +84,7 @@ func TestUpdateViewState(t *testing.T) {
 		},
 		{
 			name:  "available already prefixed",
-			state: updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}, Available: "v0.2.0"},
+			state: updater.State{Capability: updater.Capability{Managed: updater.ManagedSelf}, Available: updater.Release{Version: "v0.2.0"}},
 			check: func(t *testing.T, v settingsui.UpdateView) {
 				if v.StatusTitle != "发现新版本 v0.2.0" || v.Available != "v0.2.0" {
 					t.Fatalf("prefixed = %+v", v)
@@ -205,8 +205,8 @@ func TestUpdateViewState(t *testing.T) {
 func TestUpdateCheckAnswered(t *testing.T) {
 	base := updater.State{
 		Capability: updater.Capability{Managed: updater.ManagedSelf},
-		Available:  "0.2.0", Notes: "notes",
-		LastCheck: time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
+		Available:  updater.Release{Version: "0.2.0", Notes: updater.Notes{Markdown: "notes"}},
+		LastCheck:  time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
 	}
 	if updateCheckAnswered(base, base) {
 		t.Fatal("identical state should not report an answer")
@@ -216,8 +216,8 @@ func TestUpdateCheckAnswered(t *testing.T) {
 		mut  func(*updater.State)
 	}{
 		{"last check", func(s *updater.State) { s.LastCheck = s.LastCheck.Add(time.Second) }},
-		{"available", func(s *updater.State) { s.Available = "0.3.0" }},
-		{"notes", func(s *updater.State) { s.Notes = "other" }},
+		{"available", func(s *updater.State) { s.Available.Version = "0.3.0" }},
+		{"notes", func(s *updater.State) { s.Available.Notes.Markdown = "other" }},
 		{"phase", func(s *updater.State) { s.Phase = updater.PhaseDownloading }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,7 +315,7 @@ func TestSettingsUpdatePaneAvailableState(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.UpdaterState(core.UpdaterState{
 			Managed: core.UpdaterSelf, AutomaticChecks: true,
-			Available: "0.2.0", Notes: "修复同步与设置页问题",
+			Releases:  []core.UpdateRelease{{Version: "0.2.0", Notes: []core.UpdateNotes{{Text: "修复同步与设置页问题"}}}},
 			LastCheck: time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
 		}),
 	)
