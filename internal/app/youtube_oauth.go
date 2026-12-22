@@ -3,8 +3,6 @@ package app
 import (
 	"os"
 	"strings"
-
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 var (
@@ -35,7 +33,7 @@ func resolveYouTubeClient(customID, customSecret string) (string, string) {
 	return nonEmptyPair(builtinYouTubeClientID, builtinYouTubeClientSecret)
 }
 
-func resolveYouTubeClientFromSecrets(cx *core.Scope, customID string) (string, string) {
-	customSecret, _, _ := cx.Secrets().Get(secretYouTubeCustomClientSecret)
+func resolveYouTubeClientFromSecrets(sec secretStore, customID string) (string, string) {
+	customSecret, _, _ := sec.Get(secretYouTubeCustomClientSecret)
 	return resolveYouTubeClient(customID, customSecret)
 }

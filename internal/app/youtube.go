@@ -58,8 +58,8 @@ func (a *app) refreshYouTubeState() {
 	customID := a.cfg.YouTubeCustomClientID
 	cx := a.cx
 	go func() {
-		clientID, _ := resolveYouTubeClientFromSecrets(cx, customID)
-		refresh, _, _ := cx.Secrets().Get(secretYouTubeRefreshToken)
+		clientID, _ := resolveYouTubeClientFromSecrets(a.secrets, customID)
+		refresh, _, _ := a.secrets.Get(secretYouTubeRefreshToken)
 		hasClient := clientID != ""
 		hasRefresh := strings.TrimSpace(refresh) != ""
 		cx.Post(func() {
@@ -107,7 +107,7 @@ func (a *app) connectYouTube() {
 	customID := a.cfg.YouTubeCustomClientID
 	cx := a.cx
 	go func() {
-		clientID, clientSecret := resolveYouTubeClientFromSecrets(cx, customID)
+		clientID, clientSecret := resolveYouTubeClientFromSecrets(a.secrets, customID)
 		cx.Post(func() { a.startYouTubeAuth(clientID, clientSecret) })
 	}()
 }
@@ -231,7 +231,7 @@ func (a *app) startYouTubeAuth(clientID, clientSecret string) {
 			})
 			return
 		}
-		if err := cx.Secrets().Set(secretYouTubeRefreshToken, tok.RefreshToken); err != nil {
+		if err := a.secrets.Set(secretYouTubeRefreshToken, tok.RefreshToken); err != nil {
 			msg := "YouTube 连接失败：保存授权到系统钥匙串失败：" + err.Error()
 			if errors.Is(err, core.ErrSecretsUnavailable) {
 				msg = "YouTube 连接失败：当前平台没有安全存储，无法保存授权（" + err.Error() + "）。"
@@ -339,8 +339,8 @@ func (a *app) disconnectYouTube() {
 	customID := a.cfg.YouTubeCustomClientID
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Delete(secretYouTubeRefreshToken)
-		clientID, _ := resolveYouTubeClientFromSecrets(cx, customID)
+		err := a.secrets.Delete(secretYouTubeRefreshToken)
+		clientID, _ := resolveYouTubeClientFromSecrets(a.secrets, customID)
 		hasClient := clientID != ""
 		cx.Post(func() {
 			if err != nil {
@@ -409,7 +409,7 @@ func (a *app) saveYouTubeCustomClient() {
 	}
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Set(secretYouTubeCustomClientSecret, secret)
+		err := a.secrets.Set(secretYouTubeCustomClientSecret, secret)
 		cx.Post(func() {
 			if err != nil {
 				msg := "保存自定义 OAuth 客户端失败：" + err.Error()
@@ -437,7 +437,7 @@ func (a *app) saveYouTubeCustomClient() {
 func (a *app) clearYouTubeCustomClient() {
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Delete(secretYouTubeCustomClientSecret)
+		err := a.secrets.Delete(secretYouTubeCustomClientSecret)
 		cx.Post(func() {
 			if err != nil {
 				a.setYouTubeFeedback("清除自定义 OAuth 客户端失败：" + err.Error())
@@ -502,12 +502,12 @@ func (a *app) syncYouTube(auto bool) {
 				a.applyYouTubeSyncResult(seq, ytSyncResult{auto: auto, status: status, err: err})
 			})
 		}
-		refreshTok, ok, secErr := cx.Secrets().Get(secretYouTubeRefreshToken)
+		refreshTok, ok, secErr := a.secrets.Get(secretYouTubeRefreshToken)
 		if secErr != nil || !ok || strings.TrimSpace(refreshTok) == "" {
 			fail(settingsui.YouTubeStatusNeedsAuth, errYouTubeNotAuthorized)
 			return
 		}
-		clientID, clientSecret := resolveYouTubeClientFromSecrets(cx, customID)
+		clientID, clientSecret := resolveYouTubeClientFromSecrets(a.secrets, customID)
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		tok := youtube.Token{AccessToken: accessToken}

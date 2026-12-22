@@ -105,7 +105,7 @@ func (a *app) refreshSyncState() {
 	seq := a.syncSeq
 	cx := a.cx
 	go func() {
-		key, ok, _ := cx.Secrets().Get(secretSyncKey)
+		key, ok, _ := a.secrets.Get(secretSyncKey)
 		key = strings.TrimSpace(key)
 		hash := ""
 		if ok && key != "" {
@@ -172,7 +172,7 @@ func (a *app) saveSyncConfig() {
 	cx := a.cx
 	go func() {
 		if canonicalKey != "" {
-			if err := cx.Secrets().Set(secretSyncKey, canonicalKey); err != nil {
+			if err := a.secrets.Set(secretSyncKey, canonicalKey); err != nil {
 				msg := "多端同步保存失败：保存密钥到系统钥匙串失败：" + err.Error()
 				cx.Post(func() { a.setSyncFeedback(msg) })
 				return
@@ -228,7 +228,7 @@ func (a *app) copySyncKey() {
 	}
 	cx := a.cx
 	go func() {
-		key, ok, err := cx.Secrets().Get(secretSyncKey)
+		key, ok, err := a.secrets.Get(secretSyncKey)
 		cx.Post(func() {
 			if err != nil || !ok || strings.TrimSpace(key) == "" {
 				a.setSyncFeedback("还没有保存的同步密钥；先点「生成密钥」并保存。")
@@ -255,7 +255,7 @@ func (a *app) clearSyncConfig() {
 	}
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Delete(secretSyncKey)
+		err := a.secrets.Delete(secretSyncKey)
 		cx.Post(func() {
 			if err != nil {
 				a.setSyncFeedback("清除多端同步配置失败：" + err.Error())
@@ -305,7 +305,7 @@ func (a *app) syncStates(auto bool) {
 		fail := func(err error) {
 			cx.Post(func() { a.finishSyncStates(syncRunOutcome{auto: auto, err: err}) })
 		}
-		key, ok, err := cx.Secrets().Get(secretSyncKey)
+		key, ok, err := a.secrets.Get(secretSyncKey)
 		if err != nil || !ok || strings.TrimSpace(key) == "" {
 			fail(errors.New("未配置同步密钥（钥匙串中找不到），请重新填写并保存"))
 			return
