@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -156,7 +155,26 @@ func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*telegramsr
 	if len(key) == 0 {
 		return nil, errors.New("telegram session key missing")
 	}
-	return telegramsrc.NewEncryptedSessionStorage(sessionPath, key)
+	storage, err := telegramsrc.NewEncryptedSessionStorage(sessionPath, key)
+	if err != nil {
+		return nil, err
+	}
+	if createKey {
+		if err := clearUnreadableTelegramSession(sessionPath, storage); err != nil {
+			return nil, err
+		}
+	}
+	return storage, nil
+}
+
+func clearUnreadableTelegramSession(sessionPath string, storage *telegramsrc.EncryptedSessionStorage) error {
+	if _, err := storage.LoadSession(context.Background()); err == nil {
+		return nil
+	}
+	if err := os.Remove(sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (a *app) telegramHash() (string, error) {
@@ -394,6 +412,9 @@ func (a *app) syncTelegramLive() bool {
 	go func() {
 		existing := a.st.Items()
 		items, newCursor, err := a.fetchTelegramCatchUp(ctx, apiID, sessionPath, cursor.watermark())
+		if errors.Is(err, errTelegramNotLoggedIn) {
+			_ = os.Remove(sessionPath)
+		}
 		added := 0
 		if len(items) > 0 {
 			added = a.st.Upsert(items)
@@ -826,6 +847,9 @@ func (a *app) startTelegramLogin() {
 				}
 			}
 		})
+		if runErr != nil {
+			_ = os.Remove(sessionPath)
+		}
 		a.finishTelegramLogin(ctx, runErr)
 	}()
 }
@@ -910,6 +934,9 @@ func (a *app) startTelegramQRLogin() {
 				}
 			},
 		)
+		if runErr != nil {
+			_ = os.Remove(sessionPath)
+		}
 		a.finishTelegramLogin(ctx, runErr)
 	}()
 }
@@ -941,20 +968,11 @@ func telegramLiveQRAuth(ctx context.Context, apiID int, apiHash string, storage 
 }
 
 func telegramQRDataURL(token qrlogin.Token) (string, error) {
-	img, err := token.Image(qr.M)
+	code, err := qr.Encode(token.URL(), qr.M)
 	if err != nil {
 		return "", err
 	}
-	var buf bytes.Buffer
-	buf.WriteString("data:image/png;base64,")
-	enc := base64.NewEncoder(base64.StdEncoding, &buf)
-	if err := png.Encode(enc, img); err != nil {
-		return "", err
-	}
-	if err := enc.Close(); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG()), nil
 }
 
 func (a *app) submitTelegramCode() {

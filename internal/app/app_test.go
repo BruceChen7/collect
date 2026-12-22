@@ -3976,6 +3976,55 @@ func TestTelegramQRLoginFlowWithPassword(t *testing.T) {
 	}
 }
 
+func TestTelegramQRLoginClearsStaleSession(t *testing.T) {
+	orig := telegramQRAuth
+	t.Cleanup(func() { telegramQRAuth = orig })
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{secretTelegramAPIHash: "hash-secret"}),
+	)
+	waitText(t, app, "统一收藏箱")
+	stale := filepath.Join(dataDir, "telegram.session")
+	if err := os.WriteFile(stale, []byte("stale-encrypted-session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var called atomic.Bool
+	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
+		called.Store(true)
+		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stale session file still exists: %v", err)
+		}
+		if err := storage.StoreSession(ctx, []byte("unauthorized")); err != nil {
+			return err
+		}
+		if err := show("data:image/png;base64,iVBORw0KGgo="); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	openSettingsPane(t, app, "telegram")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	app.Press("id:telegramQRLoginBtn")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRImage") })
+	if !called.Load() {
+		t.Fatal("qr auth was not called")
+	}
+	app.Press("id:cancelTelegramLogin")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled login left session file: %v", err)
+	}
+}
+
 func TestTelegramQRLoginCancel(t *testing.T) {
 	orig := telegramQRAuth
 	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
@@ -4017,6 +4066,20 @@ func TestTelegramQRDataURL(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != b.Dy() || b.Dx() < 100 {
 		t.Fatalf("QR bounds = %v", b)
+	}
+	b := img.Bounds()
+	minX, minY, maxX, maxY := b.Max.X, b.Max.Y, b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, _, _, _ := img.At(x, y).RGBA()
+			if r>>8 < 128 {
+				minX, minY = min(minX, x), min(minY, y)
+				maxX, maxY = max(maxX, x), max(maxY, y)
+			}
+		}
+	}
+	if maxX-minX+1 < b.Dx()*3/4 || maxY-minY+1 < b.Dy()*3/4 {
+		t.Fatalf("QR dark area %dx%d does not fill canvas %v", maxX-minX+1, maxY-minY+1, b)
 	}
 }
 
