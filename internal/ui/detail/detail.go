@@ -204,8 +204,7 @@ func mediaPreview(cx *core.Scope, p Props, sel func() *model.Item) core.Node {
 		if !p.Compact {
 			img.Placeholder = kit.SourceGlyphTile(cx, it.Source, 36)
 			if it.Source != model.SourceYouTube {
-				img.AspectRatio = 0
-				img.Style = core.Style{Width: core.Pct(100), Height: core.Pt(200)}
+				img.Style = core.Style{Width: core.Pct(100), MaxHeight: core.Pt(200)}
 			}
 		}
 		if it.Source == model.SourceYouTube {

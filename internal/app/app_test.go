@@ -809,6 +809,58 @@ func TestDetailShowsRaindropCoverImage(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 }
 
+func TestDesktopDetailPreviewPreservesAspectRatio(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceTelegram, ExternalID: "x-1", Kind: model.KindLink,
+					Title: "AI 折腾哥 (@AIFinderLab) on X", Body: "别问这是什么，问就是不知道。",
+					URL: "https://x.com/AIFinderLab/status/1", Author: "https://x.com/AIFinderLab",
+					Media:  []model.Media{{URL: "https://pbs.twimg.com/card_img/a.jpg", MIME: "image/jpeg", Width: 400, Height: 400}},
+					Unread: true, SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "wide-1", Kind: model.KindImage,
+					Title: "宽图预览", Body: "wide",
+					Media:  []model.Media{{URL: "https://example.com/wide.jpg", MIME: "image/jpeg", Width: 800, Height: 400}},
+					Unread: true, SavedAt: time.Unix(1700000000, 0), SyncedAt: time.Unix(1700000000, 0),
+				},
+			})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
+
+	checkRatio := func(want float32) {
+		t.Helper()
+		f := app.Find("id:itemImage").Frame.Size
+		if f.Height > 200 {
+			t.Fatalf("preview height = %v, want capped at 200", f.Height)
+		}
+		got := float32(f.Width) / float32(f.Height)
+		if got < want-0.02 || got > want+0.02 {
+			t.Fatalf("preview frame = %vx%v (ratio %.3f), want ratio %.3f without cropping", f.Width, f.Height, got, want)
+		}
+	}
+	checkRatio(1)
+	app.Key("j")
+	app.WaitUntil(3*time.Second, func() bool {
+		v := app.Find("id:itemImage")
+		return v != nil && v.Image.Source.URI == "https://example.com/wide.jpg"
+	})
+	checkRatio(2)
+}
+
 func TestScreenshotDetailCover(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
