@@ -93,3 +93,71 @@ func TestSnapshotOpsIncludesStatesInKeyOrder(t *testing.T) {
 		t.Fatalf("c ops = %+v", ops[3])
 	}
 }
+
+func TestApplyFeedOpLWWAndTie(t *testing.T) {
+	var st FeedState
+	if !ApplyFeedOp(&st, FeedOp{URL: "https://a", Title: "A", Kind: FeedSubscribe, At: 100}) {
+		t.Fatal("first subscribe should apply")
+	}
+	if !st.Subscribed || st.Title != "A" || st.At != 100 {
+		t.Fatalf("state after subscribe: %+v", st)
+	}
+	if ApplyFeedOp(&st, FeedOp{URL: "https://a", Title: "Old", Kind: FeedUnsubscribe, At: 90}) {
+		t.Fatal("older unsubscribe should be ignored")
+	}
+	if !ApplyFeedOp(&st, FeedOp{URL: "https://a", Kind: FeedUnsubscribe, At: 100}) {
+		t.Fatal("unsubscribe at same timestamp should win over subscribe")
+	}
+	if st.Subscribed || st.At != 100 {
+		t.Fatalf("state after tie unsubscribe: %+v", st)
+	}
+	if ApplyFeedOp(&st, FeedOp{URL: "https://a", Title: "Back", Kind: FeedSubscribe, At: 100}) {
+		t.Fatal("subscribe at same timestamp as unsubscribe must lose")
+	}
+	if !ApplyFeedOp(&st, FeedOp{URL: "https://a", Title: "A2", Kind: FeedSubscribe, At: 200}) {
+		t.Fatal("newer subscribe should apply")
+	}
+	if !st.Subscribed || st.Title != "A2" || st.At != 200 {
+		t.Fatalf("state after re-subscribe: %+v", st)
+	}
+	if !ApplyFeedOp(&st, FeedOp{URL: "https://a", Title: "A3", Kind: FeedSubscribe, At: 250}) {
+		t.Fatal("newer title should apply")
+	}
+	if st.Title != "A3" || st.At != 250 {
+		t.Fatalf("state after title update: %+v", st)
+	}
+	if ApplyFeedOp(&st, FeedOp{URL: "https://a", Kind: FeedOpKind("bogus"), At: 400}) {
+		t.Fatal("unknown kind should be ignored")
+	}
+}
+
+func TestApplyFeedOpSameTimestampTitleDeterministic(t *testing.T) {
+	a := FeedState{Subscribed: true, Title: "A", At: 100}
+	b := FeedState{Subscribed: true, Title: "B", At: 100}
+	opA := FeedOp{URL: "https://a", Title: "A", Kind: FeedSubscribe, At: 100}
+	opB := FeedOp{URL: "https://a", Title: "B", Kind: FeedSubscribe, At: 100}
+	for i := 0; i < 2; i++ {
+		ApplyFeedOp(&a, opB)
+		ApplyFeedOp(&b, opA)
+	}
+	if a != b || a.Title != "B" {
+		t.Fatalf("same-timestamp title must converge: a=%+v b=%+v", a, b)
+	}
+}
+
+func TestSnapshotFeedOpsSortedAndSkipsZero(t *testing.T) {
+	ops := SnapshotFeedOps(map[string]FeedState{
+		"https://b": {Subscribed: true, Title: "B", At: 20},
+		"https://a": {Subscribed: false, At: 30},
+		"https://z": {},
+	})
+	if len(ops) != 2 {
+		t.Fatalf("ops = %+v", ops)
+	}
+	if ops[0] != (FeedOp{URL: "https://a", Kind: FeedUnsubscribe, At: 30}) {
+		t.Fatalf("ops[0] = %+v", ops[0])
+	}
+	if ops[1] != (FeedOp{URL: "https://b", Title: "B", Kind: FeedSubscribe, At: 20}) {
+		t.Fatalf("ops[1] = %+v", ops[1])
+	}
+}

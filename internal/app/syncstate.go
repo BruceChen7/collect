@@ -51,13 +51,13 @@ func (v syncView) statusText() string {
 		return "正在同步多端状态…"
 	}
 	if !v.Configured {
-		return "未配置：填写 Cloudflare Worker 地址与同步密钥（两台设备填同一个密钥），保存后可立即同步。只同步星标、已读与删除状态，不同步正文、设置与来源凭据。"
+		return "未配置：填写 Cloudflare Worker 地址与同步密钥（两台设备填同一个密钥），保存后可立即同步。只同步星标、已读、删除状态与 RSS 订阅列表，不同步正文、设置与来源凭据。"
 	}
 	last := "尚未同步"
 	if !v.LastSync.IsZero() {
 		last = "上次同步 " + v.LastSync.Local().Format("2006-01-02 15:04")
 	}
-	s := fmt.Sprintf("已配置：%s · 待推送 %d 条。启动 App 时自动同步，也可随时点「立即同步」；只同步星标、已读与删除状态。", last, v.Pending)
+	s := fmt.Sprintf("已配置：%s · 待推送 %d 条。启动 App 时自动同步，也可随时点「立即同步」；只同步星标、已读、删除状态与 RSS 订阅列表。", last, v.Pending)
 	if v.Error != "" {
 		s += " 最近错误：" + v.Error
 	}
@@ -83,7 +83,7 @@ func (a *app) setSyncFeedback(msg string) {
 
 func (a *app) syncSettingsView() settingsui.SyncView {
 	v := a.syncView.Get()
-	v.Pending = len(a.st.SyncPending())
+	v.Pending = a.st.SyncPendingCount()
 	v.LastSync = a.st.SyncLastSyncAt()
 	label, tone := v.pill()
 	return settingsui.SyncView{
@@ -122,7 +122,7 @@ func (a *app) refreshSyncState() {
 			v.HasURL = strings.TrimSpace(a.cfg.SyncWorkerURL) != ""
 			v.Configured = v.HasKey && v.HasURL
 			v.Hash = hash
-			v.Pending = len(a.st.SyncPending())
+			v.Pending = a.st.SyncPendingCount()
 			v.LastSync = a.st.SyncLastSyncAt()
 			a.syncView.Set(v)
 			a.tryAutoSyncStates()
@@ -329,6 +329,7 @@ func (a *app) syncStates(auto bool) {
 			return
 		}
 		var remoteOps []syncstate.Op
+		var remoteFeedOps []syncstate.FeedOp
 		for _, b := range batches {
 			if b.DeviceID == deviceID {
 				continue
@@ -344,11 +345,23 @@ func (a *app) syncStates(auto bool) {
 				return
 			}
 			remoteOps = append(remoteOps, payload.Ops...)
+			remoteFeedOps = append(remoteFeedOps, payload.FeedOps...)
 		}
 		changed := a.st.ApplyRemoteOps(remoteOps)
+		feedsChanged := false
+		if a.st.ApplyRemoteFeedOps(remoteFeedOps) {
+			fc, rerr := a.reconcileSyncedFeeds()
+			if rerr != nil {
+				fail(rerr)
+				return
+			}
+			feedsChanged = fc
+		}
+		changed = changed || feedsChanged
 		if !a.st.SyncBootstrapped() {
 			ops := syncstate.SnapshotOps(a.st.SyncStates())
-			if err := a.pushSyncOps(ctx, client, creds, deviceID, ops, true); err != nil {
+			feedOps := syncstate.SnapshotFeedOps(a.st.SyncFeedStates())
+			if err := a.pushSyncSnapshot(ctx, client, creds, deviceID, ops, feedOps); err != nil {
 				fail(err)
 				return
 			}
@@ -358,7 +371,11 @@ func (a *app) syncStates(auto bool) {
 			}
 		}
 		pending := a.st.SyncPending()
-		if err := a.pushSyncOps(ctx, client, creds, deviceID, pending, false); err != nil {
+		if err := a.pushSyncOps(ctx, client, creds, deviceID, pending); err != nil {
+			fail(err)
+			return
+		}
+		if err := a.pushSyncFeedOps(ctx, client, creds, deviceID, a.st.SyncPendingFeeds()); err != nil {
 			fail(err)
 			return
 		}
@@ -367,6 +384,12 @@ func (a *app) syncStates(auto bool) {
 			return
 		}
 		cx.Post(func() {
+			if feedsChanged {
+				if rerr := a.reloadFeedsFromDisk(); rerr != nil {
+					a.finishSyncStates(syncRunOutcome{auto: auto, changed: changed, err: rerr})
+					return
+				}
+			}
 			a.finishSyncStates(syncRunOutcome{auto: auto, changed: changed})
 		})
 	}()
@@ -384,32 +407,71 @@ func syncAAD(deviceID string, seq int64) string {
 	return fmt.Sprintf("%s|%d", deviceID, seq)
 }
 
-func (a *app) pushSyncOps(ctx context.Context, client *syncstate.Client, creds syncstate.Credentials, deviceID string, ops []syncstate.Op, snapshot bool) error {
+func (a *app) pushSyncBatch(ctx context.Context, client *syncstate.Client, creds syncstate.Credentials, deviceID string, payload syncstate.BatchPayload) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	seq := a.st.SyncPushSeq() + 1
+	if err := a.st.AdvanceSyncPushSeq(seq); err != nil {
+		return err
+	}
+	nonce, ciphertext, err := syncstate.Encrypt(creds.EncKey, syncAAD(deviceID, seq), data)
+	if err != nil {
+		return err
+	}
+	return client.Push(ctx, syncstate.Batch{DeviceID: deviceID, Seq: seq, Nonce: nonce, Ciphertext: ciphertext})
+}
+
+func (a *app) pushSyncSnapshot(ctx context.Context, client *syncstate.Client, creds syncstate.Credentials, deviceID string, ops []syncstate.Op, feedOps []syncstate.FeedOp) error {
+	first := true
 	for start := 0; start < len(ops); start += syncBatchLimit {
 		end := start + syncBatchLimit
 		if end > len(ops) {
 			end = len(ops)
 		}
-		payload := syncstate.BatchPayload{Snapshot: snapshot, Ops: ops[start:end]}
-		data, err := json.Marshal(payload)
-		if err != nil {
+		payload := syncstate.BatchPayload{Snapshot: true, Ops: ops[start:end]}
+		if first {
+			payload.FeedOps = feedOps
+			first = false
+		}
+		if err := a.pushSyncBatch(ctx, client, creds, deviceID, payload); err != nil {
 			return err
 		}
-		seq := a.st.SyncPushSeq() + 1
-		if err := a.st.AdvanceSyncPushSeq(seq); err != nil {
+	}
+	if first && len(feedOps) > 0 {
+		return a.pushSyncBatch(ctx, client, creds, deviceID, syncstate.BatchPayload{Snapshot: true, FeedOps: feedOps})
+	}
+	return nil
+}
+
+func (a *app) pushSyncOps(ctx context.Context, client *syncstate.Client, creds syncstate.Credentials, deviceID string, ops []syncstate.Op) error {
+	for start := 0; start < len(ops); start += syncBatchLimit {
+		end := start + syncBatchLimit
+		if end > len(ops) {
+			end = len(ops)
+		}
+		if err := a.pushSyncBatch(ctx, client, creds, deviceID, syncstate.BatchPayload{Ops: ops[start:end]}); err != nil {
 			return err
 		}
-		nonce, ciphertext, err := syncstate.Encrypt(creds.EncKey, syncAAD(deviceID, seq), data)
-		if err != nil {
+		if err := a.st.AckSyncPending(end - start); err != nil {
 			return err
 		}
-		if err := client.Push(ctx, syncstate.Batch{DeviceID: deviceID, Seq: seq, Nonce: nonce, Ciphertext: ciphertext}); err != nil {
+	}
+	return nil
+}
+
+func (a *app) pushSyncFeedOps(ctx context.Context, client *syncstate.Client, creds syncstate.Credentials, deviceID string, ops []syncstate.FeedOp) error {
+	for start := 0; start < len(ops); start += syncBatchLimit {
+		end := start + syncBatchLimit
+		if end > len(ops) {
+			end = len(ops)
+		}
+		if err := a.pushSyncBatch(ctx, client, creds, deviceID, syncstate.BatchPayload{FeedOps: ops[start:end]}); err != nil {
 			return err
 		}
-		if !snapshot {
-			if err := a.st.AckSyncPending(end - start); err != nil {
-				return err
-			}
+		if err := a.st.AckSyncPendingFeeds(end - start); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -418,7 +480,7 @@ func (a *app) pushSyncOps(ctx context.Context, client *syncstate.Client, creds s
 func (a *app) finishSyncStates(res syncRunOutcome) {
 	v := a.syncView.Get()
 	v.Busy = false
-	v.Pending = len(a.st.SyncPending())
+	v.Pending = a.st.SyncPendingCount()
 	v.LastSync = a.st.SyncLastSyncAt()
 	if res.err != nil {
 		v.Error = res.err.Error()

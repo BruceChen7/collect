@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -47,6 +48,9 @@ func (a *app) addFeed() {
 			s.Feeds = append(s.Feeds, newFeed)
 			added = true
 		})
+		if err == nil && added {
+			a.st.RecordFeedSubscribe(newFeed.URL, newFeed.Title)
+		}
 		cx.Post(func() {
 			if err != nil {
 				a.setRSSFeedFeedback("添加订阅失败：" + err.Error())
@@ -77,15 +81,21 @@ func (a *app) deleteFeed(feedURL string) {
 	}
 	cx := a.cx
 	go func() {
+		removed := false
 		err := a.updateSettings(func(s *settings) {
 			kept := s.Feeds[:0]
 			for _, f := range s.Feeds {
-				if f.URL != feedURL {
-					kept = append(kept, f)
+				if f.URL == feedURL {
+					removed = true
+					continue
 				}
+				kept = append(kept, f)
 			}
 			s.Feeds = kept
 		})
+		if err == nil && removed {
+			a.st.RecordFeedUnsubscribe(feedURL)
+		}
 		cx.Post(func() {
 			if err != nil {
 				a.setRSSFeedFeedback("删除订阅失败：" + err.Error())
@@ -111,6 +121,7 @@ func (a *app) importFeeds(feeds []rss.Feed) {
 		added := 0
 		duplicate := 0
 		invalid := 0
+		var addedFeeds []feedSettings
 		err := a.updateSettings(func(s *settings) {
 			seen := make(map[string]bool, len(s.Feeds))
 			for _, f := range s.Feeds {
@@ -129,10 +140,17 @@ func (a *app) importFeeds(feeds []rss.Feed) {
 				seen[trimmed] = true
 				f.URL = trimmed
 				f.Title = strings.TrimSpace(f.Title)
-				s.Feeds = append(s.Feeds, feedSettingsFromSource(f))
+				fs := feedSettingsFromSource(f)
+				s.Feeds = append(s.Feeds, fs)
+				addedFeeds = append(addedFeeds, fs)
 				added++
 			}
 		})
+		if err == nil {
+			for _, f := range addedFeeds {
+				a.st.RecordFeedSubscribe(f.URL, f.Title)
+			}
+		}
 		cx.Post(func() {
 			if err != nil {
 				a.setRSSFeedFeedback("OPML 导入失败：" + err.Error())
@@ -272,4 +290,58 @@ func (a *app) exportOPML() {
 			}
 		})
 	})
+}
+
+func feedSyncSeeds(feeds []feedSettings) map[string]string {
+	out := make(map[string]string, len(feeds))
+	for _, f := range feeds {
+		if url := strings.TrimSpace(f.URL); url != "" {
+			out[url] = strings.TrimSpace(f.Title)
+		}
+	}
+	return out
+}
+
+func (a *app) reconcileSyncedFeeds() (bool, error) {
+	states := a.st.SyncFeedStates()
+	var removed []feedSettings
+	changed := false
+	err := a.updateSettings(func(s *settings) {
+		kept := make([]feedSettings, 0, len(s.Feeds))
+		seen := make(map[string]bool, len(s.Feeds))
+		for _, f := range s.Feeds {
+			if st, ok := states[f.URL]; ok {
+				if !st.Subscribed {
+					removed = append(removed, f)
+					changed = true
+					continue
+				}
+				if st.Title != "" && st.Title != f.Title {
+					f.Title = st.Title
+					changed = true
+				}
+			}
+			seen[f.URL] = true
+			kept = append(kept, f)
+		}
+		var addURLs []string
+		for url, st := range states {
+			if st.Subscribed && !seen[url] {
+				addURLs = append(addURLs, url)
+			}
+		}
+		sort.Strings(addURLs)
+		for _, url := range addURLs {
+			kept = append(kept, feedSettings{URL: url, Title: states[url].Title})
+			changed = true
+		}
+		s.Feeds = kept
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, f := range removed {
+		a.st.DeleteRSSFeed(f.URL, f.Title)
+	}
+	return changed, nil
 }

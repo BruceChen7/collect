@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +19,9 @@ type syncData struct {
 	LastSyncAt   time.Time                      `json:"last_sync_at,omitempty"`
 	States       map[string]syncstate.ItemState `json:"states,omitempty"`
 	Pending      []syncstate.Op                 `json:"pending,omitempty"`
+	FeedSeeded   bool                           `json:"feed_seeded,omitempty"`
+	FeedStates   map[string]syncstate.FeedState `json:"feed_states,omitempty"`
+	PendingFeeds []syncstate.FeedOp             `json:"pending_feeds,omitempty"`
 }
 
 func newSyncData() syncData {
@@ -93,6 +97,11 @@ func (s *Store) cloneSyncStateLocked() syncData {
 		cp.States[k] = v
 	}
 	cp.Pending = append([]syncstate.Op(nil), s.syncState.Pending...)
+	cp.FeedStates = make(map[string]syncstate.FeedState, len(s.syncState.FeedStates))
+	for k, v := range s.syncState.FeedStates {
+		cp.FeedStates[k] = v
+	}
+	cp.PendingFeeds = append([]syncstate.FeedOp(nil), s.syncState.PendingFeeds...)
 	return cp
 }
 
@@ -288,4 +297,138 @@ func (s *Store) removeItemLocked(pos int) {
 	for i, it := range s.items {
 		s.index[it.Key()] = i
 	}
+}
+
+func (s *Store) SeedSyncFeeds(feeds map[string]string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.syncState.FeedSeeded {
+		return false
+	}
+	s.syncState.FeedSeeded = true
+	if s.syncState.FeedStates == nil {
+		s.syncState.FeedStates = map[string]syncstate.FeedState{}
+	}
+	urls := make([]string, 0, len(feeds))
+	titles := make(map[string]string, len(feeds))
+	for raw, title := range feeds {
+		url := strings.TrimSpace(raw)
+		if url == "" {
+			continue
+		}
+		if _, ok := titles[url]; !ok {
+			urls = append(urls, url)
+		}
+		titles[url] = strings.TrimSpace(title)
+	}
+	sort.Strings(urls)
+	now := time.Now().UnixMilli()
+	seen := make(map[string]bool, len(urls))
+	for _, url := range urls {
+		if seen[url] {
+			continue
+		}
+		seen[url] = true
+		op := syncstate.FeedOp{URL: url, Title: titles[url], Kind: syncstate.FeedSubscribe, At: now}
+		st := s.syncState.FeedStates[url]
+		syncstate.ApplyFeedOp(&st, op)
+		s.syncState.FeedStates[url] = st
+		s.syncState.PendingFeeds = append(s.syncState.PendingFeeds, op)
+	}
+	s.markDirtyLocked(dirtySync)
+	return true
+}
+
+func (s *Store) recordFeedOpLocked(op syncstate.FeedOp) {
+	url := strings.TrimSpace(op.URL)
+	if url == "" {
+		return
+	}
+	op.URL = url
+	op.Title = strings.TrimSpace(op.Title)
+	if s.syncState.FeedStates == nil {
+		s.syncState.FeedStates = map[string]syncstate.FeedState{}
+	}
+	st := s.syncState.FeedStates[url]
+	syncstate.ApplyFeedOp(&st, op)
+	s.syncState.FeedStates[url] = st
+	s.syncState.PendingFeeds = append(s.syncState.PendingFeeds, op)
+	s.markDirtyLocked(dirtySync)
+}
+
+func (s *Store) RecordFeedSubscribe(url, title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordFeedOpLocked(syncstate.FeedOp{URL: url, Title: title, Kind: syncstate.FeedSubscribe, At: time.Now().UnixMilli()})
+}
+
+func (s *Store) RecordFeedUnsubscribe(url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordFeedOpLocked(syncstate.FeedOp{URL: url, Kind: syncstate.FeedUnsubscribe, At: time.Now().UnixMilli()})
+}
+
+func (s *Store) SyncFeedStates() map[string]syncstate.FeedState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]syncstate.FeedState, len(s.syncState.FeedStates))
+	for k, v := range s.syncState.FeedStates {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Store) SyncPendingFeeds() []syncstate.FeedOp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]syncstate.FeedOp(nil), s.syncState.PendingFeeds...)
+}
+
+func (s *Store) SyncPendingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.syncState.Pending) + len(s.syncState.PendingFeeds)
+}
+
+func (s *Store) AckSyncPendingFeeds(n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n <= 0 {
+		return nil
+	}
+	if n >= len(s.syncState.PendingFeeds) {
+		s.syncState.PendingFeeds = nil
+	} else {
+		s.syncState.PendingFeeds = append([]syncstate.FeedOp(nil), s.syncState.PendingFeeds[n:]...)
+	}
+	s.markDirtyLocked(dirtySync)
+	return nil
+}
+
+func (s *Store) ApplyRemoteFeedOps(ops []syncstate.FeedOp) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ops) == 0 {
+		return false
+	}
+	if s.syncState.FeedStates == nil {
+		s.syncState.FeedStates = map[string]syncstate.FeedState{}
+	}
+	changed := false
+	for _, op := range ops {
+		url := strings.TrimSpace(op.URL)
+		if url == "" {
+			continue
+		}
+		op.URL = url
+		st := s.syncState.FeedStates[url]
+		if syncstate.ApplyFeedOp(&st, op) {
+			s.syncState.FeedStates[url] = st
+			changed = true
+		}
+	}
+	if changed {
+		s.markDirtyLocked(dirtySync)
+	}
+	return changed
 }

@@ -414,3 +414,125 @@ func TestSyncViewStatusHelpers(t *testing.T) {
 		t.Fatalf("generic text = %q", got)
 	}
 }
+
+func TestSyncRSSFeedsPullApplyPushAndUnsubscribe(t *testing.T) {
+	key, err := syncstate.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := syncstate.Derive(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &fakeSyncWorker{authToken: creds.AuthToken}
+	worker.seedBatch(t, "other-device", 1, creds, syncstate.BatchPayload{FeedOps: []syncstate.FeedOp{
+		{URL: "https://remote.example/feed.xml", Title: "Remote Feed", Kind: syncstate.FeedSubscribe, At: 1000},
+	}})
+	srv := httptest.NewServer(worker)
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		if err := saveSettings(filepath.Join(cx.DataDir(), "settings.json"), settings{FeedsSeeded: true, SyncWorkerURL: srv.URL}); err != nil {
+			t.Fatal(err)
+		}
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{"sync_key": key}),
+	)
+	waitText(t, app, "COLLECT")
+	openSyncPane(t, app)
+	app.WaitUntil(3*time.Second, func() bool { return app.Enabled("id:syncNow") })
+
+	app.Press("id:syncNow")
+	waitText(t, app, "多端同步完成。")
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == "https://remote.example/feed.xml" && f.Title == "Remote Feed" {
+				return true
+			}
+		}
+		return false
+	})
+
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "Remote Feed")
+	app.Type("id:newFeedURL", "https://local.example/feed.xml")
+	app.Type("id:newFeedTitle", "Local Feed")
+	app.Press("id:addFeedBtn")
+	waitText(t, app, "已添加订阅：https://local.example/feed.xml")
+	app.Press("id:settingsTab-sync")
+	waitText(t, app, "Worker 地址")
+	app.Press("id:syncNow")
+	waitText(t, app, "多端同步完成。")
+	waitContainsText(t, app, "待推送 0 条")
+
+	posted := worker.posted()
+	foundSub := false
+	for _, b := range posted {
+		if b.DeviceID == "other-device" {
+			continue
+		}
+		payload := decryptBatch(t, creds, b)
+		for _, op := range payload.FeedOps {
+			if op.URL == "https://local.example/feed.xml" && op.Kind == syncstate.FeedSubscribe && op.Title == "Local Feed" {
+				foundSub = true
+			}
+		}
+	}
+	if !foundSub {
+		t.Fatalf("posted batches missing local feed subscribe: %+v", posted)
+	}
+
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "Local Feed")
+	app.Press("id:deleteFeed-1")
+	waitText(t, app, "已删除订阅：https://local.example/feed.xml")
+	app.Press("id:settingsTab-sync")
+	waitText(t, app, "Worker 地址")
+	app.Press("id:syncNow")
+	waitText(t, app, "多端同步完成。")
+	posted = worker.posted()
+	foundUnsub := false
+	for _, b := range posted {
+		if b.DeviceID == "other-device" {
+			continue
+		}
+		payload := decryptBatch(t, creds, b)
+		for _, op := range payload.FeedOps {
+			if op.URL == "https://local.example/feed.xml" && op.Kind == syncstate.FeedUnsubscribe {
+				foundUnsub = true
+			}
+		}
+	}
+	if !foundUnsub {
+		t.Fatalf("posted batches missing local feed unsubscribe: %+v", posted)
+	}
+
+	worker.seedBatch(t, "other-device", 2, creds, syncstate.BatchPayload{FeedOps: []syncstate.FeedOp{
+		{URL: "https://remote.example/feed.xml", Kind: syncstate.FeedUnsubscribe, At: 5000},
+	}})
+	app.Press("id:syncNow")
+	waitText(t, app, "多端同步完成。")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		for _, f := range s.Feeds {
+			if f.URL == "https://remote.example/feed.xml" {
+				return false
+			}
+		}
+		return len(s.Feeds) == 0
+	})
+}

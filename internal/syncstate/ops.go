@@ -30,8 +30,9 @@ type ItemState struct {
 }
 
 type BatchPayload struct {
-	Snapshot bool `json:"snapshot,omitempty"`
-	Ops      []Op `json:"ops"`
+	Snapshot bool     `json:"snapshot,omitempty"`
+	Ops      []Op     `json:"ops"`
+	FeedOps  []FeedOp `json:"feed_ops,omitempty"`
 }
 
 func ApplyOp(st *ItemState, op Op) bool {
@@ -104,6 +105,110 @@ func SnapshotOps(states map[string]ItemState) []Op {
 		} else if st.StarredAt > 0 {
 			ops = append(ops, Op{Key: key, Kind: OpUnstar, At: st.StarredAt})
 		}
+	}
+	return ops
+}
+
+type FeedOpKind string
+
+const (
+	FeedSubscribe   FeedOpKind = "feed_sub"
+	FeedUnsubscribe FeedOpKind = "feed_unsub"
+)
+
+type FeedOp struct {
+	URL   string     `json:"url"`
+	Title string     `json:"title,omitempty"`
+	Kind  FeedOpKind `json:"kind"`
+	At    int64      `json:"at"`
+}
+
+type FeedState struct {
+	Subscribed bool   `json:"subscribed,omitempty"`
+	Title      string `json:"title,omitempty"`
+	At         int64  `json:"at,omitempty"`
+}
+
+func (st FeedState) kind() FeedOpKind {
+	if st.Subscribed {
+		return FeedSubscribe
+	}
+	return FeedUnsubscribe
+}
+
+func (st FeedState) isZero() bool {
+	return st.At == 0 && !st.Subscribed && st.Title == ""
+}
+
+func ApplyFeedOp(st *FeedState, op FeedOp) bool {
+	if op.Kind != FeedSubscribe && op.Kind != FeedUnsubscribe {
+		return false
+	}
+	if st.isZero() && op.At < 0 {
+		return false
+	}
+	if op.At < st.At {
+		return false
+	}
+	if op.At == st.At && !st.isZero() {
+		if op.Kind != st.kind() {
+			if op.Kind == FeedSubscribe {
+				return false
+			}
+			next := FeedState{At: st.At}
+			if next == *st {
+				return false
+			}
+			*st = next
+			return true
+		}
+		if op.Kind == FeedUnsubscribe {
+			return false
+		}
+		title := strings.TrimSpace(op.Title)
+		if title == st.Title {
+			return false
+		}
+		if title > st.Title {
+			st.Title = title
+			return true
+		}
+		return false
+	}
+	next := FeedState{At: op.At}
+	if op.Kind == FeedSubscribe {
+		next.Subscribed = true
+		next.Title = strings.TrimSpace(op.Title)
+	}
+	if next == *st {
+		return false
+	}
+	*st = next
+	return true
+}
+
+func SnapshotFeedOps(states map[string]FeedState) []FeedOp {
+	keys := make([]string, 0, len(states))
+	for k := range states {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var ops []FeedOp
+	for _, key := range keys {
+		url := strings.TrimSpace(key)
+		if url == "" {
+			continue
+		}
+		st := states[key]
+		if st.isZero() {
+			continue
+		}
+		op := FeedOp{URL: url, At: st.At, Kind: FeedUnsubscribe}
+		if st.Subscribed {
+			op.Kind = FeedSubscribe
+			op.Title = st.Title
+		}
+		ops = append(ops, op)
 	}
 	return ops
 }
