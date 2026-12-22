@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -195,6 +196,16 @@ func (a *app) syncRSS(auto bool) {
 				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
 				return
 			}
+			containers := make(map[string]string)
+			for _, it := range all {
+				url := strings.TrimSpace(it.FeedURL)
+				if url == "" || strings.TrimSpace(it.Container) == "" {
+					continue
+				}
+				if _, ok := containers[url]; !ok {
+					containers[url] = it.Container
+				}
+			}
 			subscribed := make(map[string]bool, len(snapshot))
 			for _, f := range a.feedsSig.Get() {
 				subscribed[f.URL] = true
@@ -223,9 +234,13 @@ func (a *app) syncRSS(auto bool) {
 			go func() {
 				err := a.updateSettings(func(s *settings) {
 					for i := range s.Feeds {
-						if v, ok := validators[s.Feeds[i].URL]; ok {
+						url := s.Feeds[i].URL
+						if v, ok := validators[url]; ok {
 							s.Feeds[i].ETag = v.etag
 							s.Feeds[i].LastModified = v.lastModified
+							if container := strings.TrimSpace(containers[url]); container != "" {
+								s.Feeds[i].Container = container
+							}
 						}
 					}
 				})

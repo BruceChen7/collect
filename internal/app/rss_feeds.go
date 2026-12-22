@@ -72,10 +72,10 @@ func (a *app) addFeed() {
 }
 
 func (a *app) deleteFeed(feedURL string) {
-	title := ""
+	var feed feedSettings
 	for _, f := range a.feedsSig.Get() {
 		if f.URL == feedURL {
-			title = f.Title
+			feed = f
 			break
 		}
 	}
@@ -102,7 +102,7 @@ func (a *app) deleteFeed(feedURL string) {
 				return
 			}
 			rerr := a.reloadFeedsFromDisk()
-			if removed := a.st.DeleteRSSFeed(feedURL, title); removed > 0 {
+			if removed := a.st.DeleteRSSFeed(feedURL, feed.Title, feed.Container); removed > 0 {
 				a.refresh()
 				a.reconcileSelection()
 			}
@@ -341,7 +341,7 @@ func (a *app) reconcileSyncedFeeds() (bool, error) {
 		return false, err
 	}
 	for _, f := range removed {
-		a.st.DeleteRSSFeed(f.URL, f.Title)
+		a.st.DeleteRSSFeed(f.URL, f.Title, f.Container)
 	}
 	return changed, nil
 }

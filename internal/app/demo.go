@@ -31,15 +31,6 @@ func demoItems() []model.Item {
 			SavedAt: at(15, 21, 40), SyncedAt: at(16, 9, 30),
 		},
 		{
-			Source: model.SourceRSS, ExternalID: "gh-trending-20261216", Kind: model.KindArticle, Unread: true,
-			Title:    "GitHub Trending: 本周热门的 Go 与 Rust 桌面项目",
-			Body:     "今日 Trending 里最值得点开的是跨平台原生 UI 框架类项目：单二进制、原生视图、flexbox 布局，桌面与手机同一套业务逻辑。\n\n其余条目多为 AI 工具链与终端应用，适合周末扫读。",
-			FullText: true,
-			URL:      "https://github.com/trending", Author: "GitHub Trending",
-			Container: "GitHub Trending", Tags: []string{"github", "trending"},
-			SavedAt: at(16, 7, 30), SyncedAt: at(16, 7, 30),
-		},
-		{
 			Source: model.SourceTelegram, ExternalID: "4790", Kind: model.KindFile, Starred: true,
 			Title:     "《The Go Programming Language》PDF（收藏的电子书）",
 			Body:      "转发自 @ebook_daily：英文版 PDF，118MB，含书签目录。客户端策略：只同步元信息与下载状态，不默认拉满 118MB 到手机；点开后按需下载到本地并回填路径。\n\n周末想把第 5 章并发模式那节重读一遍。",
@@ -55,15 +46,6 @@ func demoItems() []model.Item {
 			URL:   "https://youtube.com/watch?v=example", Author: "Tech Talks",
 			Container: "视频", Tags: []string{"workflow", "video"},
 			SavedAt: at(13, 8, 20), SyncedAt: at(16, 9, 30),
-		},
-		{
-			Source: model.SourceRSS, ExternalID: "hn-46221180", Kind: model.KindArticle,
-			Title:    "Hacker News 今日热帖：SQLite 成为个人知识库引擎",
-			Body:     "热帖共 214 条评论。共识点：个人量级（万条以内）下 SQLite + FTS5 足够，省掉一个数据库服务进程。\n\n少数反对意见集中在多端同步——那是同步层的问题，不该反过来决定本地存储。",
-			FullText: true,
-			URL:      "https://news.ycombinator.com/item?id=example", Author: "Hacker News",
-			Container: "Hacker News", Tags: []string{"sqlite", "存储"},
-			SavedAt: at(15, 7, 31), SyncedAt: at(16, 7, 31),
 		},
 		{
 			Source: model.SourceTelegram, ExternalID: "4755", Kind: model.KindImage, Unread: true,

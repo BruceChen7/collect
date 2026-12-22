@@ -281,13 +281,16 @@ func TestDeleteNonTelegramMobileCancelAndConfirm(t *testing.T) {
 				},
 				{
 					Source: model.SourceRSS, ExternalID: "keep-1", Kind: model.KindArticle,
-					Title: "保留条目", Body: "b", URL: "https://example.com/keep", Unread: true,
+					Title: "保留条目", Body: "b", URL: "https://example.com/keep", FeedURL: "https://example.com/feed.xml", Unread: true,
 					SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
 				},
 			})
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
