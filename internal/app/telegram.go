@@ -156,7 +156,26 @@ func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*telegramsr
 	if len(key) == 0 {
 		return nil, errors.New("telegram session key missing")
 	}
-	return telegramsrc.NewEncryptedSessionStorage(sessionPath, key)
+	storage, err := telegramsrc.NewEncryptedSessionStorage(sessionPath, key)
+	if err != nil {
+		return nil, err
+	}
+	if createKey {
+		if err := clearUnreadableTelegramSession(sessionPath, storage); err != nil {
+			return nil, err
+		}
+	}
+	return storage, nil
+}
+
+func clearUnreadableTelegramSession(sessionPath string, storage *telegramsrc.EncryptedSessionStorage) error {
+	if _, err := storage.LoadSession(context.Background()); err == nil {
+		return nil
+	}
+	if err := os.Remove(sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (a *app) telegramHash() (string, error) {

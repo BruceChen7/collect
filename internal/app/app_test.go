@@ -3968,6 +3968,48 @@ func TestTelegramQRLoginFlowWithPassword(t *testing.T) {
 	}
 }
 
+func TestTelegramQRLoginClearsStaleSession(t *testing.T) {
+	orig := telegramQRAuth
+	t.Cleanup(func() { telegramQRAuth = orig })
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{TelegramAPIID: 123456, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{secretTelegramAPIHash: "hash-secret"}),
+	)
+	waitText(t, app, "统一收藏箱")
+	stale := filepath.Join(dataDir, "telegram.session")
+	if err := os.WriteFile(stale, []byte("stale-encrypted-session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var called atomic.Bool
+	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
+		called.Store(true)
+		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stale session file still exists: %v", err)
+		}
+		if err := show("data:image/png;base64,iVBORw0KGgo="); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	openSettingsPane(t, app, "telegram")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	app.Press("id:telegramQRLoginBtn")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRImage") })
+	if !called.Load() {
+		t.Fatal("qr auth was not called")
+	}
+	app.Press("id:cancelTelegramLogin")
+}
+
 func TestTelegramQRLoginCancel(t *testing.T) {
 	orig := telegramQRAuth
 	telegramQRAuth = func(ctx context.Context, apiID int, apiHash string, storage *telegramsrc.EncryptedSessionStorage, show func(string) error, password func(context.Context) (string, error)) error {
