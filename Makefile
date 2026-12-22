@@ -65,12 +65,15 @@ release:
 	verify_targets="$$(printf '%s' "$$targets" | tr ',' ' ')"; \
 	yt_id="$${COLLECT_YOUTUBE_CLIENT_ID:-$$(cat "$(SECRETS_DIR)/youtube-client-id.txt" 2>/dev/null || true)}"; \
 	yt_secret="$${COLLECT_YOUTUBE_CLIENT_SECRET:-$$(cat "$(SECRETS_DIR)/youtube-client-secret.txt" 2>/dev/null || true)}"; \
-	if [ -z "$$yt_id" ] || [ -z "$$yt_secret" ]; then echo "release: missing COLLECT_YOUTUBE_CLIENT_ID / COLLECT_YOUTUBE_CLIENT_SECRET (or $(SECRETS_DIR)/youtube-client-id.txt + youtube-client-secret.txt)" >&2; exit 1; fi; \
-	yt_ldflags="-X collect/internal/app.builtinYouTubeClientID=$$yt_id -X collect/internal/app.builtinYouTubeClientSecret=$$yt_secret"; \
+	yt_ldflags=""; \
+	if [ -n "$$yt_id" ] && [ -n "$$yt_secret" ]; then \
+		yt_ldflags="-X collect/internal/app.builtinYouTubeClientID=$$yt_id -X collect/internal/app.builtinYouTubeClientSecret=$$yt_secret"; \
+	fi; \
 	export NSGO_UPDATES_KEY="$$key" NSGO_KEYSTORE_PASSWORD="$$ks_pass" NSGO_KEY_PASSWORD="$$key_pass"; \
 	rm -rf dist/releases; \
 	$(NSGO) check; \
-	set -- build -target "$$targets" -keystore "$$keystore" -key-alias "$$alias" -release-notes "$$notes" -ldflags "$$yt_ldflags"; \
+	set -- build -target "$$targets" -keystore "$$keystore" -key-alias "$$alias" -release-notes "$$notes"; \
+	if [ -n "$$yt_ldflags" ]; then set -- "$$@" -ldflags "$$yt_ldflags"; fi; \
 	$(NSGO) "$$@"; \
 	mise exec -- scripts/verify-release.sh "$$version" $$verify_targets; \
 	git tag "v$$version"; \
