@@ -140,6 +140,53 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已星标") })
 }
 
+func TestDesktopListTabCountsAndGroupCounts(t *testing.T) {
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceRaindrop, ExternalID: "unread-a", Kind: model.KindLink,
+					Title: "未读甲", Body: "a", URL: "https://example.com/a", Unread: true,
+					SavedAt: base, SyncedAt: base,
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "unread-star", Kind: model.KindLink,
+					Title: "未读星标乙", Body: "b", URL: "https://example.com/b", Unread: true, Starred: true,
+					SavedAt: base.Add(-time.Hour), SyncedAt: base,
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "read-star", Kind: model.KindLink,
+					Title: "已读星标丙", Body: "c", URL: "https://example.com/c", Starred: true,
+					SavedAt: base.Add(-26 * time.Hour), SyncedAt: base,
+				},
+			})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("id:chipCount-unread") &&
+			app.Find("id:chipCount-unread").Text == "2" &&
+			app.Find("id:chipCount-star").Text == "2" &&
+			app.Find("id:chipCount-all").Text == "3"
+	})
+	if !hasExactText(app, "2 条") {
+		t.Fatal("today group count should show 2 条")
+	}
+	app.Press("id:chipTabs >> text:全部条目")
+	waitText(t, app, "已读星标丙")
+	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "1 条") })
+}
+
 func TestDesktopDetailChromeIsClean(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
@@ -161,10 +208,39 @@ func TestDesktopDetailChromeIsClean(t *testing.T) {
 	if !app.Exists("id:openOriginal") || !app.Exists("id:starToggle") || !app.Exists("id:deleteItem") {
 		t.Fatal("desktop detail toolbar should keep open-original, star and delete")
 	}
+	del := app.Find("id:deleteItem").Frame
+	star := app.Find("id:starToggle").Frame
+	if del.Size.Width != 30 || del.Size.Height != 30 {
+		t.Fatalf("delete button = %vx%v, want 30x30 outline button", del.Size.Width, del.Size.Height)
+	}
+	if del.Origin.X < star.Origin.X+star.Size.Width || del.Origin.X > star.Origin.X+star.Size.Width+24 {
+		t.Fatalf("delete button x = %v, want grouped after star (star ends at %v)", del.Origin.X, star.Origin.X+star.Size.Width)
+	}
 	if app.Exists("text:本地存储") || app.Exists("text:本地存储 · 无后端") {
 		t.Fatal("sidebar footer should be removed")
 	}
 	app.WaitUntil(3*time.Second, func() bool { return len(app.Query("id:listThumb")) > 0 })
+}
+
+func TestMobileListShowsInlineThumbnail(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRaindrop, ExternalID: "thumb-1", Kind: model.KindLink,
+				Title: "移动端缩略图条目", Body: "summary", URL: "https://example.com/thumb", Unread: true,
+				Media:   []model.Media{{URL: "https://example.com/thumb.jpg", MIME: "image/jpeg", Width: 800, Height: 400}},
+				SavedAt: time.Unix(1700000100, 0), SyncedAt: time.Unix(1700000100, 0),
+			}})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:listThumb") })
 }
 
 func TestDesktopSearch(t *testing.T) {

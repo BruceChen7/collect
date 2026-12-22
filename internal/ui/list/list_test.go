@@ -33,4 +33,13 @@ func TestDesktopGroupLabel(t *testing.T) {
 	if !desktopGroupStart(items, 0) || desktopGroupStart(items, 1) || !desktopGroupStart(items, 2) || desktopGroupStart(items, 3) {
 		t.Fatalf("group starts = %v %v %v %v", desktopGroupStart(items, 0), desktopGroupStart(items, 1), desktopGroupStart(items, 2), desktopGroupStart(items, 3))
 	}
+	if got := desktopGroupCount(items, 0); got != 2 {
+		t.Fatalf("group count at 0 = %d, want 2", got)
+	}
+	if got := desktopGroupCount(items, 2); got != 1 {
+		t.Fatalf("group count at 2 = %d, want 1", got)
+	}
+	if got := desktopGroupCount(items, 3); got != 0 {
+		t.Fatalf("group count out of range = %d, want 0", got)
+	}
 }

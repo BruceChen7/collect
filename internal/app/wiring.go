@@ -53,13 +53,23 @@ func (a *app) sidebarProps() sidebarui.Props {
 
 func (a *app) listProps() listui.Props {
 	return listui.Props{
-		Chip:        func() string { return a.chip.Get() },
-		SetChip:     func(v string) { a.chip.Set(v) },
-		Query:       func() string { return a.query.Get() },
-		SetQuery:    func(v string) { a.query.Set(v) },
-		SearchRef:   a.searchRef,
-		SetEditing:  a.setEditing,
-		Filtered:    func() []model.Item { return a.filtered.Get() },
+		Chip:       func() string { return a.chip.Get() },
+		SetChip:    func(v string) { a.chip.Set(v) },
+		Query:      func() string { return a.query.Get() },
+		SetQuery:   func(v string) { a.query.Set(v) },
+		SearchRef:  a.searchRef,
+		SetEditing: a.setEditing,
+		Filtered:   func() []model.Item { return a.filtered.Get() },
+		Count: func(chip string) int {
+			switch chip {
+			case "unread":
+				return a.countWhere(func(it model.Item) bool { return it.Unread })
+			case "star":
+				return a.countWhere(func(it model.Item) bool { return it.Starred })
+			default:
+				return len(a.items.Get())
+			}
+		},
 		SelectedKey: func() string { return a.sel.Get() },
 		SelectKey:   a.selectKey,
 		Status:      func() string { return a.status.Get() },
