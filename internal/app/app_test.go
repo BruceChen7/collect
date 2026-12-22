@@ -3994,6 +3994,9 @@ func TestTelegramQRLoginClearsStaleSession(t *testing.T) {
 		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("stale session file still exists: %v", err)
 		}
+		if err := storage.StoreSession(ctx, []byte("unauthorized")); err != nil {
+			return err
+		}
 		if err := show("data:image/png;base64,iVBORw0KGgo="); err != nil {
 			return err
 		}
@@ -4008,6 +4011,10 @@ func TestTelegramQRLoginClearsStaleSession(t *testing.T) {
 		t.Fatal("qr auth was not called")
 	}
 	app.Press("id:cancelTelegramLogin")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:telegramQRLoginBtn") })
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled login left session file: %v", err)
+	}
 }
 
 func TestTelegramQRLoginCancel(t *testing.T) {
@@ -4051,6 +4058,20 @@ func TestTelegramQRDataURL(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != b.Dy() || b.Dx() < 100 {
 		t.Fatalf("QR bounds = %v", b)
+	}
+	b := img.Bounds()
+	minX, minY, maxX, maxY := b.Max.X, b.Max.Y, b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, _, _, _ := img.At(x, y).RGBA()
+			if r>>8 < 128 {
+				minX, minY = min(minX, x), min(minY, y)
+				maxX, maxY = max(maxX, x), max(maxY, y)
+			}
+		}
+	}
+	if maxX-minX+1 < b.Dx()*3/4 || maxY-minY+1 < b.Dy()*3/4 {
+		t.Fatalf("QR dark area %dx%d does not fill canvas %v", maxX-minX+1, maxY-minY+1, b)
 	}
 }
 
