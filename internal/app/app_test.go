@@ -63,6 +63,11 @@ func waitText(t *testing.T, app *nsgotest.App, text string) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:" + text) })
 }
 
+func syncBusy(app *nsgotest.App, statusID string) bool {
+	id := "id:" + statusID
+	return app.Exists(id) && app.Find(id).Text == "同步中…"
+}
+
 func waitStoredItem(t *testing.T, app *nsgotest.App, dataDir, key string, ok func(model.Item) bool) model.Item {
 	t.Helper()
 	var got model.Item
@@ -108,7 +113,7 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if app.Exists("id:sourceTabs") {
 		t.Fatal("desktop list should not show source filter tabs")
 	}
@@ -123,7 +128,7 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 	}
 
 	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:gh-trending-20261216") })
+	waitText(t, app, "其余条目多为 AI 工具链与终端应用，适合周末扫读。")
 	if len(app.Query("role:button 归档")) != 0 {
 		t.Fatal("detail archive button should be removed")
 	}
@@ -135,12 +140,39 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已星标") })
 }
 
+func TestDesktopDetailChromeIsClean(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	waitText(t, app, "其余条目多为 AI 工具链与终端应用，适合周末扫读。")
+
+	if app.Exists("id:originalLinkCard") {
+		t.Fatal("desktop detail should not repeat the open-original action in a link card")
+	}
+	if app.Exists("text:来源信息") || app.Exists("text:收藏时间（来源侧）") {
+		t.Fatal("desktop detail should not show the provenance block")
+	}
+	if len(app.Query("role:button 复制链接")) != 0 {
+		t.Fatal("desktop detail should not show the copy-link action")
+	}
+	if !app.Exists("id:openOriginal") || !app.Exists("id:starToggle") || !app.Exists("id:deleteItem") {
+		t.Fatal("desktop detail toolbar should keep open-original, star and delete")
+	}
+	if app.Exists("text:本地存储") || app.Exists("text:本地存储 · 无后端") {
+		t.Fatal("sidebar footer should be removed")
+	}
+	app.WaitUntil(3*time.Second, func() bool { return len(app.Query("id:listThumb")) > 0 })
+}
+
 func TestDesktopSearch(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:chipTabs >> text:全部")
 	app.Type("id:search", "SQLite")
 	waitText(t, app, "SQLite 成为个人知识库引擎")
@@ -178,7 +210,7 @@ func TestSettingsTabNavigation(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	if app.Exists("id:telegramApiID") {
@@ -227,7 +259,7 @@ func TestSettingsSaveTokenStaysInline(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Type("id:raindropToken", "inline-token")
@@ -259,7 +291,7 @@ func TestTelegramCredsCollapseAndEdit(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
@@ -284,7 +316,7 @@ func TestSettingsRaindropDirtyState(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"raindrop_token": "seeded-token"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "raindrop")
 	waitText(t, app, "已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
 	app.Type("id:raindropToken", "replacement-token")
@@ -300,7 +332,7 @@ func TestSettingsFeedbackScopedByPane(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
 	app.Type("id:telegramApiHash", "hash-secret")
@@ -336,7 +368,7 @@ func TestSettingsRSSIntervalFeedbackInline(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "rss")
 	app.Type("id:rssInterval", "-5")
 	app.Press("id:saveRSSInterval")
@@ -388,7 +420,7 @@ func TestSettingsDesktopGeometry(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	if h := app.Find("id:raindropToken").Frame.Size.Height; h != 32 {
@@ -408,7 +440,7 @@ func TestSettingsTabKeyboardNavigation(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Focus("id:settingsTab-raindrop")
@@ -503,7 +535,7 @@ func TestSettingsSaveRaindropToken(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
@@ -529,7 +561,7 @@ func TestSettingsSeededTokenAndClear(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"raindrop_token": "seeded-token"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("id:settingsButton")
 	waitText(t, app, "已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
@@ -546,7 +578,7 @@ func TestSettingsSavedTokenSurvivesRestart(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app1, "统一收藏箱")
+	waitText(t, app1, "COLLECT")
 
 	app1.Press("id:settingsButton")
 	waitText(t, app1, "Raindrop Test token")
@@ -573,7 +605,7 @@ func TestSettingsSavedTokenSurvivesRestart(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"raindrop_token": saved}),
 	)
-	waitText(t, app2, "统一收藏箱")
+	waitText(t, app2, "COLLECT")
 	app2.Press("id:settingsButton")
 	waitText(t, app2, "已存入系统钥匙串（不回显内容）。输入新 token 保存可替换。")
 }
@@ -584,7 +616,7 @@ func TestSettingsEnvTokenShown(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("id:settingsButton")
 	waitText(t, app, "启动环境变量 RAINDROP_TOKEN 生效中，优先于钥匙串。")
@@ -595,7 +627,7 @@ func TestSettingsDraftClearedOnClose(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
@@ -624,7 +656,7 @@ func TestSyncTelegramViaEnv(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("id:syncTelegramBtn")
 	waitText(t, app, "RSS 死了很多年")
@@ -635,9 +667,9 @@ func TestSyncRaindropWithoutToken(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
-	app.Press("text:同步 Raindrop")
+	app.Press("id:syncRaindropBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Raindrop 未同步：在「设置」里填 Test token 存入钥匙串，或在启动环境设置 RAINDROP_TOKEN 后点同步。")
 	})
@@ -648,7 +680,7 @@ func TestSettingsSaveTelegramCreds(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	openSettingsPane(t, app, "telegram")
 	app.Type("id:telegramApiID", "123456")
@@ -673,7 +705,7 @@ func TestTelegramLoginRequiresCreds(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	openSettingsPane(t, app, "telegram")
 	if app.Exists("id:telegramLoginBtn") {
@@ -705,22 +737,22 @@ func TestDesktopSingleClickSelectsRow(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 
 	app.Press("text:在京都拍的清晨照片（自己发的图片消息）")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:4755") })
+	waitText(t, app, "自己存到 Telegram 的图片原图。客户端同步策略：缩略图先行（约 100KB），点开看大图时再拉原图，避免手机流量浪费。")
 }
 
-func TestOriginalLinkCardOpensURL(t *testing.T) {
+func TestOpenOriginalButtonOpensURL(t *testing.T) {
 	app := nsgotest.Start(t, Root,
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	waitText(t, app, "Clarity before personality；Tokens before values；State must be visible。摘录里最有用的一条：选组件前先写清「这块屏的主任务是什么」，不要从组件目录开始搭页面。")
 
-	app.Press("id:originalLinkCard")
+	app.Press("id:openOriginal")
 	app.WaitUntil(3*time.Second, func() bool {
 		for _, u := range app.OpenedURLs {
 			if u == "https://nsh.dev/docs/design-guides" {
@@ -732,13 +764,10 @@ func TestOriginalLinkCardOpensURL(t *testing.T) {
 }
 
 func TestCopyLinkWritesClipboard(t *testing.T) {
-	app := nsgotest.Start(t, Root,
-		nsgotest.Size(1240, 800),
-		nsgotest.Idiom(core.IdiomDesktop),
-	)
-	waitText(t, app, "统一收藏箱")
+	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
 	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	waitText(t, app, "收藏时间（来源侧）")
 
 	app.Press("role:button 复制链接")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -754,7 +783,7 @@ func TestCmdKFocusesSearch(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:chipTabs >> text:全部")
 	app.Key("mod+k")
 	for _, r := range "SQLite" {
@@ -774,9 +803,9 @@ func TestDetailShowsRaindropCoverImage(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	waitText(t, app, "Clarity before personality；Tokens before values；State must be visible。摘录里最有用的一条：选组件前先写清「这块屏的主任务是什么」，不要从组件目录开始搭页面。")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 }
 
@@ -785,9 +814,9 @@ func TestScreenshotDetailCover(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("text:Designing Interfaces That Feel Native — Native Shell / NSGo 的设计原则摘录")
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:77881234") })
+	waitText(t, app, "Clarity before personality；Tokens before values；State must be visible。摘录里最有用的一条：选组件前先写清「这块屏的主任务是什么」，不要从组件目录开始搭页面。")
 	app.Settle()
 	app.Screenshot("desktop-detail-cover")
 }
@@ -839,7 +868,7 @@ func TestRSSIntervalSavePersists(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "rss")
 	app.Type("id:rssInterval", "15")
 	app.Press("id:saveRSSInterval")
@@ -885,17 +914,17 @@ func TestScreenshotSyncBusy(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:syncRSSBtn")
 	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists(`text:"正在轮询 RSS"`) })
+	app.WaitUntil(3*time.Second, func() bool { return syncBusy(app, "syncRSSStatus") })
 	app.Settle()
 	app.Screenshot("desktop-rss-syncing")
 	unblock()
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。")
 	})
-	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "同步 RSS（本地轮询）") })
+	app.WaitUntil(3*time.Second, func() bool { return !syncBusy(app, "syncRSSStatus") })
 	app.Press("id:syncRSSBtn")
 	app.WaitUntil(3*time.Second, func() bool { return requests.Load() >= 2 })
 }
@@ -961,7 +990,7 @@ func TestScreenshotSettings(t *testing.T) {
 			LastCheck: time.Date(2026, 12, 21, 18, 31, 0, 0, time.Local),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Screenshot("desktop-settings")
@@ -1011,7 +1040,7 @@ func TestScreenshotDesktop(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Screenshot("desktop-home")
 }
 
@@ -1249,7 +1278,7 @@ func TestTelegramSeedZeroPartialResync(t *testing.T) {
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1345,7 +1374,7 @@ func TestTelegramSeedFailureFreesLane(t *testing.T) {
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1437,7 +1466,7 @@ func TestTelegramCursorPersistFailureKeepsAuthorized(t *testing.T) {
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1506,7 +1535,7 @@ func TestTelegramBadSessionKeyShowsLoginForm(t *testing.T) {
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString([]byte("hello")),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1557,7 +1586,7 @@ func TestRSSSeededEmptyFeedsStayEmpty(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1591,7 +1620,7 @@ func TestRSSSeedlessFeedsMergeDefaults(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1617,7 +1646,7 @@ func TestRSSFeedInvalidAndDuplicateFeedback(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1657,7 +1686,7 @@ func TestRSSFeedURLFocusGuardsShortcuts(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if app.Exists("text:已星标") {
 		t.Fatal("selected demo item unexpectedly starred before typing")
 	}
@@ -1681,7 +1710,7 @@ func TestRSSFeedAddAndDelete(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1766,13 +1795,13 @@ func TestRSSEtagPersistedAcrossSyncs(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 	settingsPath := filepath.Join(dataDir, "settings.json")
 
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	waitText(t, app, "ETag Item One")
 	app.WaitUntil(3*time.Second, func() bool {
 		s, err := loadSettings(settingsPath)
@@ -1796,7 +1825,7 @@ func TestRSSEtagPersistedAcrossSyncs(t *testing.T) {
 		t.Fatalf("server requests after first sync = %d, want 1", firstCount)
 	}
 
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。")
 	})
@@ -1807,7 +1836,7 @@ func TestRSSEtagPersistedAcrossSyncs(t *testing.T) {
 	})
 
 	fail.Store(true)
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:RSS 轮询失败：rss " + srv.URL + ": 500 Internal Server Error")
 	})
@@ -1857,7 +1886,7 @@ func TestRSSAutoLaunchSuppressesQuietCompletion(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -1913,7 +1942,7 @@ func TestRSSAutoPartialFailureAlerts(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:RSS 轮询完成：抓到 0 条，新增 0 条（无新内容时为 0）。 其中 1 个订阅失败。")
 	})
@@ -1956,13 +1985,13 @@ func TestRSSPartialFailureStillImportsGoodFeed(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 	settingsPath := filepath.Join(dataDir, "settings.json")
 
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	waitText(t, app, "Partial Good Item")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。 其中 1 个订阅失败。")
@@ -2021,13 +2050,13 @@ func TestRSSDeleteDuringFetchDoesNotResurrect(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 	settingsPath := filepath.Join(dataDir, "settings.json")
 
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	app.WaitUntil(3*time.Second, func() bool { return entered.Load() })
 
 	openSettingsPane(t, app, "rss")
@@ -2070,7 +2099,7 @@ func TestRSSOPMLImportViaPicker(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.PickFiles = func(r nsgotest.FilePick) []core.File {
 		return []core.File{{Path: opmlPath}}
 	}
@@ -2094,7 +2123,7 @@ func TestRSSOPMLImportTemporaryDuplicatesAndInvalid(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.PickFiles = func(r nsgotest.FilePick) []core.File {
 		return []core.File{{Path: opmlPath, Temporary: true}}
 	}
@@ -2116,7 +2145,7 @@ func TestRSSOPMLExportViaSaver(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.SaveFile = func(r nsgotest.FileSave) string {
 		mu.Lock()
 		captured = append([]byte(nil), r.Data...)
@@ -2184,7 +2213,7 @@ func TestDetailPreviewRefreshesOnSelectionChange(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 	app.Key("j")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemVideo") })
@@ -2270,7 +2299,7 @@ func startTelegramSessionAppWith(t *testing.T, items []model.Item, live telegram
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -2460,7 +2489,7 @@ func TestTelegramSavedSessionStaysLoggedInWhenSyncFails(t *testing.T) {
 		return nil, 0, errors.New("offline")
 	}, nil)
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:Telegram 同步失败：offline") })
-	waitText(t, app, "同步 Telegram")
+	waitText(t, app, "Telegram Saved")
 	if app.Exists("text:导入 Telegram 导出") {
 		t.Fatal("saved session still shows export-import label")
 	}
@@ -2487,7 +2516,7 @@ func TestTelegramLoginStateWhenAPIIDWithoutHash(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "telegram")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:api_id 已保存，但读不到 api_hash（系统钥匙串中未找到或无法访问）；请重新填写 api_hash 并保存。")
@@ -2569,7 +2598,7 @@ func TestTelegramThumbDoesNotShowSyncBusy(t *testing.T) {
 	}
 	app, _ := startTelegramSessionApp(t, items, live, thumb)
 	app.WaitUntil(3*time.Second, func() bool {
-		return liveCalls.Load() >= 1 && !hasExactText(app, "正在同步 Telegram")
+		return liveCalls.Load() >= 1 && !syncBusy(app, "syncTelegramStatus")
 	})
 	app.Key("j")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -2580,10 +2609,10 @@ func TestTelegramThumbDoesNotShowSyncBusy(t *testing.T) {
 			return false
 		}
 	})
-	if hasExactText(app, "正在同步 Telegram") {
+	if syncBusy(app, "syncTelegramStatus") {
 		t.Fatal("thumbnail download marked Telegram sync busy")
 	}
-	if hasExactText(app, "正在同步 Telegram") {
+	if syncBusy(app, "syncTelegramStatus") {
 		t.Fatal("thumbnail download shows sync busy label")
 	}
 	before := liveCalls.Load()
@@ -2632,7 +2661,7 @@ func TestTelegramThumbSupersededOnSelectionChange(t *testing.T) {
 	app, dataDir := startTelegramSessionApp(t, items, nil, thumb)
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Telegram 同步完成：共 0 条，新增 0 条。") &&
-			!hasExactText(app, "正在同步 Telegram")
+			!syncBusy(app, "syncTelegramStatus")
 	})
 	app.Press("id:chipTabs >> text:全部")
 	app.Key("j")
@@ -2784,14 +2813,14 @@ func TestTelegramEndToEndSyncAndThumbnail(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:Telegram 同步完成：共 1 条，新增 1 条。")
 	})
-	waitText(t, app, "同步 Telegram")
+	waitText(t, app, "Telegram Saved")
 	waitText(t, app, "Telegram 增量图片")
 	settingsPath := filepath.Join(dataDir, "settings.json")
 	app.WaitUntil(3*time.Second, func() bool {
 		s, err := loadSettings(settingsPath)
 		return err == nil && s.TelegramSyncSeeded && s.TelegramSyncCursor == 301
 	})
-	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "正在同步 Telegram") })
+	app.WaitUntil(3*time.Second, func() bool { return !syncBusy(app, "syncTelegramStatus") })
 
 	app.Press("id:syncTelegramBtn")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -3200,12 +3229,12 @@ func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
 
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	waitText(t, app, "HN Story")
 	app.WaitUntil(3*time.Second, func() bool {
 		return app.Exists("text:First extracted paragraph with enough linked article text to replace the feed stub.")
@@ -3225,7 +3254,7 @@ func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
 	})
 
 	feedVersion.Store(1)
-	app.Press("text:同步 RSS（本地轮询）")
+	app.Press("id:syncRSSBtn")
 	waitText(t, app, "RSS 轮询完成：抓到 1 条，新增 0 条（无新内容时为 0）。")
 	waitText(t, app, "HN Story Updated")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -3282,7 +3311,7 @@ func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -3341,7 +3370,7 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app1, "统一收藏箱")
+	waitText(t, app1, "COLLECT")
 	app1.WaitUntil(3*time.Second, func() bool { return calls.Load() >= 1 })
 	if dataDir1 == "" {
 		t.Fatal("first Root wrapper did not capture DataDir")
@@ -3369,7 +3398,7 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app2, "统一收藏箱")
+	waitText(t, app2, "COLLECT")
 	app2.WaitUntil(3*time.Second, func() bool {
 		return app2.Exists("text:Recovered article body with enough linked text to replace the feed summary.")
 	})
@@ -3841,7 +3870,7 @@ func startTelegramReconcileTestApp(t *testing.T, build func(mediaDir string) []m
 			secretTelegramSessionKey: base64.StdEncoding.EncodeToString(key),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
 	}
@@ -3924,7 +3953,7 @@ func startTelegramQRTestApp(t *testing.T) *nsgotest.App {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{secretTelegramAPIHash: "hash-secret"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "telegram")
 	return app
 }
@@ -3991,7 +4020,7 @@ func TestTelegramQRLoginClearsStaleSession(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{secretTelegramAPIHash: "hash-secret"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	stale := filepath.Join(dataDir, "telegram.session")
 	if err := os.WriteFile(stale, []byte("stale-encrypted-session"), 0o600); err != nil {
 		t.Fatal(err)

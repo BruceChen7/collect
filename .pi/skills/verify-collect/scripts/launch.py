@@ -56,7 +56,7 @@ def wait_ready(run_dir, proc, timeout):
                 if status.get("app") and not status.get("building"):
                     snap = automation_call(run_dir, "snapshot", timeout=5)
                     text = snap.get("text", "")
-                    if "统一收藏箱" in text and "COLLECT" in text:
+                    if "COLLECT" in text:
                         return status
                     last = "app connected but ready screen not shown"
                 else:

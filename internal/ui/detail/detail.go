@@ -87,9 +87,9 @@ func View(cx *core.Scope, p Props) core.Node {
 		}
 	} else {
 		toolbar = []core.Node{
-			openOriginal(),
+			primaryOpenButton(cx, p),
 			ui.Button{
-				Variant: ui.ButtonSecondary,
+				Variant: ui.ButtonOutline,
 				Icon: func() *core.SVG {
 					if it := sel(); it != nil && it.Starred {
 						return kit.FilledStar()
@@ -111,16 +111,14 @@ func View(cx *core.Scope, p Props) core.Node {
 				OnPress:   p.OnToggleStar,
 				TestID:    "starToggle",
 				LabelFunc: starLabel,
-			},
-			ui.Button{
-				Variant: ui.ButtonDanger,
-				Icon:    lucide.Trash,
-				Text:    "删除",
-				OnPress: p.OnDelete,
-				TestID:  "deleteItem",
+				Style:     core.Style{CornerRadius: 9, Height: core.Pt(30)},
 			},
 			core.View{Style: core.Style{FlexGrow: 1}},
-			copyLink(),
+			ui.IconButton{
+				Icon: lucide.Trash, Label: "删除", TestID: "deleteItem",
+				Size: 30, IconSize: 15, Tint: func() core.Color { return colors.Muted() },
+				OnPress: p.OnDelete,
+			},
 		}
 	}
 
@@ -146,8 +144,12 @@ func View(cx *core.Scope, p Props) core.Node {
 					)
 				},
 				Else: func(*core.Scope) core.Node {
+					toolbarStyle := core.Style{Padding: core.Symmetric(10, 16), Gap: 8, AlignItems: core.AlignCenter}
+					if !p.Compact {
+						toolbarStyle = core.Style{Height: core.Pt(48), Padding: core.Symmetric(0, 16), Gap: 8, AlignItems: core.AlignCenter}
+					}
 					return kit.Col(core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
-						kit.RowView(core.Style{Padding: core.Symmetric(8, 12), Gap: 8, AlignItems: core.AlignCenter}, toolbar...),
+						kit.RowView(toolbarStyle, toolbar...),
 						core.View{StyleFunc: func() core.Style {
 							return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
 						}},
@@ -199,6 +201,13 @@ func mediaPreview(cx *core.Scope, p Props, sel func() *model.Item) core.Node {
 			Source: core.Src(src), TestID: "itemImage", Label: it.Title, AspectRatio: ratio,
 			Style: core.Style{Width: core.Pct(100)},
 		}
+		if !p.Compact {
+			img.Placeholder = kit.SourceGlyphTile(cx, it.Source, 36)
+			if it.Source != model.SourceYouTube {
+				img.AspectRatio = 0
+				img.Style = core.Style{Width: core.Pct(100), Height: core.Pt(200)}
+			}
+		}
 		if it.Source == model.SourceYouTube {
 			return core.View{
 				TestID:   "youtubeCoverLink",
@@ -240,43 +249,99 @@ func mediaPreview(cx *core.Scope, p Props, sel func() *model.Item) core.Node {
 	})
 }
 
-func detailHeaderNodes(cx *core.Scope, p Props) []core.Node {
+func detailHeader(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := p.Selected
-	return []core.Node{
+	titleSize, titleLine := core.Points(24), core.Points(32)
+	if !p.Compact {
+		titleSize, titleLine = 26, 34
+	}
+	title := core.Text{
+		ContentFunc: func() string {
+			if it := sel(); it != nil {
+				return it.Title
+			}
+			return ""
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{FontSize: titleSize, LineHeight: titleLine, FontWeight: core.FontWeightBold, Color: cx.Palette().Text}
+		},
+	}
+	if !p.Compact {
+		return kit.Col(core.Style{Gap: 10}, title, desktopMeta(cx, p))
+	}
+	return kit.Col(core.Style{Gap: 10}, title, kit.Txtf(cx, func() string {
+		it := sel()
+		if it == nil {
+			return ""
+		}
+		parts := []string{}
+		if it.Author != "" && strings.TrimSpace(it.Author) != strings.TrimSpace(it.Title) {
+			parts = append(parts, it.Author)
+		}
+		if d := it.Domain(); d != "" {
+			parts = append(parts, d)
+		}
+		parts = append(parts, "收藏于 "+kit.FmtFull(it.SavedAt))
+		return strings.Join(parts, " · ")
+	}, 12.5, core.FontWeightNormal, colors.Muted))
+}
+
+func desktopMeta(cx *core.Scope, p Props) core.Node {
+	colors := ui.ColorsOf(cx)
+	sel := p.Selected
+	author := func() string {
+		it := sel()
+		if it == nil || it.Author == "" || strings.TrimSpace(it.Author) == strings.TrimSpace(it.Title) {
+			return ""
+		}
+		return it.Author
+	}
+	domain := func() string {
+		if it := sel(); it != nil {
+			return it.Domain()
+		}
+		return ""
+	}
+	sep := func(*core.Scope) core.Node {
+		return kit.Txt(cx, "·", 12.5, core.FontWeightNormal, colors.Muted)
+	}
+	return kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
+		core.Show{When: func() bool { return author() != "" }, Then: func(*core.Scope) core.Node {
+			return core.Text{ContentFunc: author, MaxLines: 1, StyleFunc: func() core.Style {
+				return core.Style{FontSize: 12.5, LineHeight: 18, Color: colors.Muted()}
+			}}
+		}},
+		core.Show{When: func() bool { return author() != "" }, Then: sep},
+		core.Show{When: func() bool { return domain() != "" }, Then: func(*core.Scope) core.Node {
+			return core.Text{ContentFunc: domain, MaxLines: 1, StyleFunc: func() core.Style {
+				return core.Style{FontSize: 12.5, LineHeight: 18, Color: cx.Palette().Accent}
+			}}
+		}},
+		core.Show{When: func() bool { return domain() != "" }, Then: sep},
 		core.Text{
 			ContentFunc: func() string {
 				if it := sel(); it != nil {
-					return it.Title
+					return "收藏于 " + kit.FmtFull(it.SavedAt)
 				}
 				return ""
 			},
+			MaxLines: 1,
 			StyleFunc: func() core.Style {
-				return core.Style{FontSize: 24, LineHeight: 32, FontWeight: core.FontWeightBold, Color: cx.Palette().Text}
+				return core.Style{FontSize: 12.5, LineHeight: 18, Color: colors.Muted()}
 			},
 		},
-		kit.Txtf(cx, func() string {
-			it := sel()
-			if it == nil {
-				return ""
-			}
-			parts := []string{}
-			if it.Author != "" && strings.TrimSpace(it.Author) != strings.TrimSpace(it.Title) {
-				parts = append(parts, it.Author)
-			}
-			if d := it.Domain(); d != "" {
-				parts = append(parts, d)
-			}
-			parts = append(parts, "收藏于 "+kit.FmtFull(it.SavedAt))
-			return strings.Join(parts, " · ")
-		}, 12.5, core.FontWeightNormal, colors.Muted),
-	}
+	)
 }
 
 func richDetail(cx *core.Scope, p Props) core.Node {
 	sel := p.Selected
+	padding := core.Symmetric(16, 30)
+	if !p.Compact {
+		padding = core.Symmetric(24, 34)
+	}
 	return kit.Col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
-		kit.Col(core.Style{Padding: core.Symmetric(16, 30), Gap: 10}, detailHeaderNodes(cx, p)...),
+		kit.Col(core.Style{Padding: padding}, detailHeader(cx, p)),
 		core.WebView{
 			TestID: "articleWebView",
 			LabelFunc: func() string {
@@ -330,36 +395,59 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		it := sel()
 		return it != nil && it.Source == model.SourceYouTube
 	}
-	nodes := detailHeaderNodes(cx, p)
-	nodes = append(nodes,
-		core.Show{
-			When: isYouTube,
-			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
-		},
-		core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
+	paragraphNodes := func() core.Node {
+		fontSize, lineHeight := core.Points(15), core.Points(24)
+		if !p.Compact {
+			fontSize, lineHeight = 15.5, 27
+		}
+		return core.Each(paragraphs, func(s string) string { return s }, func(cx2 *core.Scope, item func() string, index func() int) core.Node {
 			return core.Text{
 				ContentFunc: func() string { return item() },
 				Selectable:  core.SelectableOn,
 				StyleFunc: func() core.Style {
-					return core.Style{FontSize: 15, LineHeight: 24, Color: cx.Palette().Text}
+					return core.Style{FontSize: fontSize, LineHeight: lineHeight, Color: cx.Palette().Text}
 				},
 			}
-		}),
-		core.Show{
-			When: func() bool { return len(paragraphs()) == 0 },
-			Then: func(*core.Scope) core.Node {
-				return kit.Txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
+		})
+	}
+	emptyNotice := core.Show{
+		When: func() bool { return len(paragraphs()) == 0 },
+		Then: func(*core.Scope) core.Node {
+			return kit.Txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
+		},
+	}
+	tags := core.Show{
+		When: func() bool { it := sel(); return it != nil && len(it.Tags) > 0 },
+		Then: func(*core.Scope) core.Node {
+			return kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
+				core.Each(
+					func() []string {
+						it := sel()
+						if it == nil {
+							return nil
+						}
+						return it.Tags
+					},
+					func(s string) string { return s },
+					func(cx2 *core.Scope, item func() string, index func() int) core.Node {
+						return ui.Badge{TextFunc: func() string { return "#" + item() }}
+					}))
+		},
+	}
+
+	mediaSummary := func() core.Node {
+		return core.Show{
+			When: func() bool {
+				it := sel()
+				if it == nil || len(it.Media) == 0 {
+					return false
+				}
+				if p.Compact {
+					return true
+				}
+				_, _, ok := kit.InlinePreview(*it)
+				return !ok || it.Source == model.SourceTelegram || it.Source == model.SourceYouTube
 			},
-		},
-
-		core.Show{
-			When: func() bool { return !isYouTube() },
-			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
-		},
-
-		// media summary (thumbnail-first policy: local file arrives only after download)
-		core.Show{
-			When: func() bool { it := sel(); return it != nil && len(it.Media) > 0 },
 			Then: func(*core.Scope) core.Node {
 				return core.View{
 					StyleFunc: func() core.Style {
@@ -396,8 +484,33 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 					},
 				}
 			},
-		},
+		}
+	}
 
+	if !p.Compact {
+		return kit.Col(core.Style{Padding: core.Symmetric(24, 34), Gap: 16, MaxWidth: core.Pt(700)},
+			detailHeader(cx, p),
+			mediaPreview(cx, p, sel),
+			paragraphNodes(),
+			emptyNotice,
+			mediaSummary(),
+			tags,
+		)
+	}
+
+	nodes := []core.Node{
+		detailHeader(cx, p),
+		core.Show{
+			When: isYouTube,
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
+		},
+		paragraphNodes(),
+		emptyNotice,
+		core.Show{
+			When: func() bool { return !isYouTube() },
+			Then: func(*core.Scope) core.Node { return mediaPreview(cx, p, sel) },
+		},
+		mediaSummary(),
 		// original link card
 		core.Show{
 			When: func() bool { it := sel(); return it != nil && it.URL != "" },
@@ -458,27 +571,7 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 				}
 			},
 		},
-
-		// tags
-		core.Show{
-			When: func() bool { it := sel(); return it != nil && len(it.Tags) > 0 },
-			Then: func(*core.Scope) core.Node {
-				return kit.RowView(core.Style{Gap: 6, AlignItems: core.AlignCenter},
-					core.Each(
-						func() []string {
-							it := sel()
-							if it == nil {
-								return nil
-							}
-							return it.Tags
-						},
-						func(s string) string { return s },
-						func(cx2 *core.Scope, item func() string, index func() int) core.Node {
-							return ui.Badge{TextFunc: func() string { return "#" + item() }}
-						}))
-			},
-		},
-
+		tags,
 		// provenance
 		core.View{StyleFunc: func() core.Style {
 			return core.Style{Height: core.Pt(1), Background: cx.Palette().Border}
@@ -528,7 +621,7 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 			}),
 		),
 		core.View{Style: core.Style{Height: core.Pt(24)}},
-	)
+	}
 	return kit.Col(core.Style{Padding: core.Symmetric(22, 30), Gap: 14}, nodes...)
 }
 
@@ -539,4 +632,44 @@ func provRow(cx *core.Scope, label string, value func() string) core.Node {
 			Children: []core.Node{kit.Txt(cx, label, 12, core.FontWeightSemibold, colors.Muted)}},
 		kit.Txtf(cx, value, 12.5, core.FontWeightNormal, colors.Text),
 	)
+}
+
+func primaryOpenButton(cx *core.Scope, p Props) core.Node {
+	sel := p.Selected
+	disabled := func() bool {
+		it := sel()
+		return it == nil || it.URL == ""
+	}
+	return core.View{
+		TestID:   "openOriginal",
+		Role:     core.RoleButton,
+		Label:    "打开原文",
+		Disabled: disabled,
+		OnPress: func(core.PressEvent) {
+			if !disabled() {
+				p.OnOpenOriginal()
+			}
+		},
+		StyleFunc: func() core.Style {
+			pal := cx.Palette()
+			return core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 7,
+				Height: core.Pt(30), Padding: core.Symmetric(0, 13), CornerRadius: 9,
+				BorderWidth: 1, BorderColor: uikit.ActionBorder(cx),
+				Background:   pal.Accent,
+				Gradients:    uikit.ActionGradient(cx),
+				Shadows:      uikit.ActionShadows(cx),
+				Hover:        &core.Style{Gradients: uikit.ActionHoverGradient(cx)},
+				Active:       &core.Style{Background: pal.AccentPressed},
+				Disabled:     &core.Style{Opacity: core.Alpha(0.4)},
+				FocusVisible: ui.FocusRing(cx, 2),
+			}
+		},
+		Children: []core.Node{
+			core.Icon{SVG: lucide.ExternalLink(), StyleFunc: func() core.Style {
+				return core.Style{Width: core.Pt(14), Height: core.Pt(14), Color: cx.Palette().AccentText}
+			}},
+			kit.Txt(cx, "打开原文", 13, core.FontWeightSemibold, func() core.Color { return cx.Palette().AccentText }),
+		},
+	}
 }

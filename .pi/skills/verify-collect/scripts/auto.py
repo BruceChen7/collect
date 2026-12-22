@@ -194,7 +194,7 @@ def main():
                     and status.get("run", 0) > before.get("run", 0)
                 ):
                     snap = automation_call(run_dir, "snapshot", timeout=5)
-                    if "统一收藏箱" in snap.get("text", ""):
+                    if "COLLECT" in snap.get("text", ""):
                         log_event(run_dir, "status", {}, status)
                         print(json.dumps(status, ensure_ascii=False, indent=2))
                         return

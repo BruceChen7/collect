@@ -277,7 +277,7 @@ func TestYouTubeSettingsNeedsAuthConnectWaitingAndCancel(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -322,7 +322,7 @@ func TestYouTubeSettingsConnectedAndDisconnect(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-1"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -390,7 +390,7 @@ func TestYouTubeManualSyncUpsertsPreservesLocalStateAndDisconnectRetention(t *te
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-sync"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -405,7 +405,7 @@ func TestYouTubeManualSyncUpsertsPreservesLocalStateAndDisconnectRetention(t *te
 	})
 
 	app.Press("text:为什么大多数 AI 产品活不过三年")
-	waitText(t, app, "YouTube · 点赞视频")
+	waitText(t, app, "这期我们聊了聊 AI 产品留存。")
 	waitText(t, app, "上方为 YouTube 视频封面。")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:itemImage") })
 	app.Press("id:youtubeCoverLink")
@@ -504,7 +504,7 @@ func TestYouTubeAuthFullFlowCallbackStateAndPlaylistPersistence(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -563,7 +563,7 @@ func TestYouTubeAuthCallbackErrorReturnsToNeedsAuth(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -592,7 +592,7 @@ func TestYouTubeSettingsNeedsClientCustomClientSaveAndClear(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -663,7 +663,7 @@ func TestYouTubeSyncInvalidGrantShowsReconnectAndKeepsItems(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-expired"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
@@ -713,17 +713,17 @@ func TestYouTubeSyncBusyLabelWhileRunning(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-busy"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")
 	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "已连接") })
 	app.Press("id:closeSettings")
 	app.Press("id:syncYouTubeBtn")
-	app.WaitUntil(3*time.Second, func() bool { return hasExactText(app, "正在同步 YouTube") })
+	app.WaitUntil(3*time.Second, func() bool { return syncBusy(app, "syncYouTubeStatus") })
 	unblock()
 	app.WaitUntil(5*time.Second, func() bool { return hasExactText(app, "YouTube 同步完成：共 1 条，新增 1 条。") })
-	app.WaitUntil(3*time.Second, func() bool { return !hasExactText(app, "正在同步 YouTube") })
+	app.WaitUntil(3*time.Second, func() bool { return !syncBusy(app, "syncYouTubeStatus") })
 }
 
 func TestScreenshotSettingsYouTube(t *testing.T) {
@@ -733,7 +733,7 @@ func TestScreenshotSettingsYouTube(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"youtube_refresh_token": "rt-1"}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	app.Press("id:settingsButton")
 	waitText(t, app, "Raindrop Test token")
 	app.Press("id:settingsTab-youtube")

@@ -3,6 +3,8 @@ package list
 import (
 	"testing"
 	"time"
+
+	"collect/internal/model"
 )
 
 func TestUpdatedLabel(t *testing.T) {
@@ -12,5 +14,23 @@ func TestUpdatedLabel(t *testing.T) {
 	at := time.Date(2026, 12, 16, 9, 5, 0, 0, time.Local)
 	if got := UpdatedLabel(at); got != "更新于 09:05" {
 		t.Fatalf("UpdatedLabel = %q, want 更新于 09:05", got)
+	}
+}
+
+func TestDesktopGroupLabel(t *testing.T) {
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, time.Local)
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 9, 12, 0, 0, time.Local) }
+	if got := desktopGroupLabel([]model.Item{{SavedAt: day(16)}}, 0, now); got != "今天 · 12月16日" {
+		t.Fatalf("today label = %q", got)
+	}
+	if got := desktopGroupLabel([]model.Item{{SavedAt: day(15)}}, 0, now); got != "昨天 · 12月15日" {
+		t.Fatalf("yesterday label = %q", got)
+	}
+	if got := desktopGroupLabel([]model.Item{{SavedAt: day(10)}}, 0, now); got != "12月10日" {
+		t.Fatalf("earlier label = %q", got)
+	}
+	items := []model.Item{{SavedAt: day(16)}, {SavedAt: day(16)}, {SavedAt: day(15)}}
+	if !desktopGroupStart(items, 0) || desktopGroupStart(items, 1) || !desktopGroupStart(items, 2) || desktopGroupStart(items, 3) {
+		t.Fatalf("group starts = %v %v %v %v", desktopGroupStart(items, 0), desktopGroupStart(items, 1), desktopGroupStart(items, 2), desktopGroupStart(items, 3))
 	}
 }

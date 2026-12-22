@@ -11,7 +11,7 @@ The inbox combines items from all sources in one unified list without source fil
 
 ## How to get to it (user POV)
 
-- Launch Collect: the main window is titled `collect` and shows `COLLECT` / `统一收藏箱`, the sidebar search field (`id=search`), status tabs (`id=chipTabs`), and the item list (`id=items`).
+- Launch Collect: the main window is titled `collect` and shows `COLLECT`, the sidebar search field (`id=search`), status tabs (`id=chipTabs`), and the item list (`id=items`).
 - Type in the sidebar search field to filter the list.
 - Choose a status chip above the list to filter by status.
 
