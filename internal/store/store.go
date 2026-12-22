@@ -271,16 +271,30 @@ func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullTe
 
 // DeleteRSSFeed removes every unstarred RSS item belonging to feedURL,
 // including items stored before FeedURL was recorded when their Container
-// matches container. Starred items stay in the collection.
-func (s *Store) DeleteRSSFeed(feedURL, container string) int {
+// matches one of containers or a Container observed for feedURL. Starred
+// items stay in the collection.
+func (s *Store) DeleteRSSFeed(feedURL string, containers ...string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	feedURL = strings.TrimSpace(feedURL)
-	container = strings.TrimSpace(container)
+	aliases := map[string]bool{}
+	for _, container := range containers {
+		if alias := normalizeFeedAlias(container); alias != "" {
+			aliases[alias] = true
+		}
+	}
+	for _, it := range s.items {
+		if it.Source != model.SourceRSS || strings.TrimSpace(it.FeedURL) != feedURL {
+			continue
+		}
+		if alias := normalizeFeedAlias(it.Container); alias != "" {
+			aliases[alias] = true
+		}
+	}
 	kept := s.items[:0]
 	removed := 0
 	for _, it := range s.items {
-		if !it.Starred && rssItemBelongsToFeed(it, feedURL, container) {
+		if !it.Starred && rssItemBelongsToFeed(it, feedURL, aliases) {
 			removed++
 			continue
 		}
@@ -298,7 +312,7 @@ func (s *Store) DeleteRSSFeed(feedURL, container string) int {
 	return removed
 }
 
-func rssItemBelongsToFeed(it model.Item, feedURL, container string) bool {
+func rssItemBelongsToFeed(it model.Item, feedURL string, aliases map[string]bool) bool {
 	if it.Source != model.SourceRSS {
 		return false
 	}
@@ -306,7 +320,112 @@ func rssItemBelongsToFeed(it model.Item, feedURL, container string) bool {
 	if feedURL != "" && itemFeedURL == feedURL {
 		return true
 	}
-	return itemFeedURL == "" && container != "" && strings.EqualFold(strings.TrimSpace(it.Container), container)
+	return itemFeedURL == "" && aliases[normalizeFeedAlias(it.Container)]
+}
+
+func normalizeFeedAlias(title string) string {
+	return strings.ToLower(strings.TrimSpace(title))
+}
+
+// ReconcileRSSFeeds links legacy RSS items without FeedURL to active feeds by
+// Container title and removes unstarred RSS items that no longer belong to a
+// subscribed feed. feeds maps active feed URLs to container aliases. When an
+// active feed has no known alias, unmatched legacy items are kept because they
+// may belong to that feed.
+func (s *Store) ReconcileRSSFeeds(feeds map[string][]string) (removed, linked int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.items) == 0 {
+		return 0, 0
+	}
+	active := make(map[string]bool, len(feeds))
+	aliases := make(map[string]map[string]bool, len(feeds))
+	for url, containers := range feeds {
+		url = strings.TrimSpace(url)
+		if url == "" {
+			continue
+		}
+		active[url] = true
+		set := map[string]bool{}
+		for _, container := range containers {
+			if alias := normalizeFeedAlias(container); alias != "" {
+				set[alias] = true
+			}
+		}
+		aliases[url] = set
+	}
+	for _, it := range s.items {
+		if it.Source != model.SourceRSS {
+			continue
+		}
+		url := strings.TrimSpace(it.FeedURL)
+		if url == "" || !active[url] {
+			continue
+		}
+		if alias := normalizeFeedAlias(it.Container); alias != "" {
+			aliases[url][alias] = true
+		}
+	}
+	urls := make([]string, 0, len(active))
+	for url := range active {
+		urls = append(urls, url)
+	}
+	sort.Strings(urls)
+	unresolved := false
+	aliasToURL := map[string]string{}
+	ambiguous := map[string]bool{}
+	for _, url := range urls {
+		if len(aliases[url]) == 0 {
+			unresolved = true
+			continue
+		}
+		for alias := range aliases[url] {
+			if prev, ok := aliasToURL[alias]; ok && prev != url {
+				ambiguous[alias] = true
+				continue
+			}
+			aliasToURL[alias] = url
+		}
+	}
+	for alias := range ambiguous {
+		delete(aliasToURL, alias)
+	}
+	kept := s.items[:0]
+	for _, it := range s.items {
+		if it.Source != model.SourceRSS {
+			kept = append(kept, it)
+			continue
+		}
+		if url := strings.TrimSpace(it.FeedURL); url != "" {
+			if active[url] || it.Starred {
+				kept = append(kept, it)
+				continue
+			}
+			removed++
+			continue
+		}
+		if url, ok := aliasToURL[normalizeFeedAlias(it.Container)]; ok {
+			it.FeedURL = url
+			linked++
+			kept = append(kept, it)
+			continue
+		}
+		if !unresolved && !it.Starred {
+			removed++
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if removed == 0 && linked == 0 {
+		return 0, 0
+	}
+	s.items = kept
+	s.index = make(map[string]int, len(kept))
+	for i, it := range kept {
+		s.index[it.Key()] = i
+	}
+	s.markDirtyLocked(dirtyItems)
+	return removed, linked
 }
 
 // SetMediaLocalPath records a downloaded first-media local path. Reports whether the item exists.

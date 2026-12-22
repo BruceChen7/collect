@@ -17,6 +17,7 @@ import (
 type feedSettings struct {
 	URL          string `json:"url"`
 	Title        string `json:"title,omitempty"`
+	Container    string `json:"container,omitempty"`
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
 }
@@ -49,6 +50,24 @@ func feedSettingsFromSource(f rss.Feed) feedSettings {
 
 func sourceFeedFromSettings(f feedSettings) rss.Feed {
 	return rss.Feed{URL: f.URL, Title: f.Title, ETag: f.ETag, LastModified: f.LastModified}
+}
+
+func rssFeedAliases(feeds []feedSettings) map[string][]string {
+	out := make(map[string][]string, len(feeds))
+	for _, f := range feeds {
+		url := strings.TrimSpace(f.URL)
+		if url == "" {
+			continue
+		}
+		aliases := out[url]
+		for _, title := range []string{f.Title, f.Container} {
+			if title = strings.TrimSpace(title); title != "" {
+				aliases = append(aliases, title)
+			}
+		}
+		out[url] = aliases
+	}
+	return out
 }
 
 func (a *app) reloadFeedsFromDisk() error {

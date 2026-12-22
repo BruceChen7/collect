@@ -242,7 +242,7 @@ func TestSyncManualPullsRemoteStateAndPushesLocalOps(t *testing.T) {
 
 	worker.seedBatch(t, "other-device", 1, creds, syncstate.BatchPayload{Ops: []syncstate.Op{
 		{Key: "telegram:4821", Kind: syncstate.OpStar, At: 1000},
-		{Key: "rss:gh-trending-20261216", Kind: syncstate.OpRead, At: 1001},
+		{Key: "telegram:4755", Kind: syncstate.OpRead, At: 1001},
 		{Key: "raindrop:77879001", Kind: syncstate.OpDelete, At: 1002},
 	}})
 	app.Press("id:syncNow")
@@ -254,7 +254,7 @@ func TestSyncManualPullsRemoteStateAndPushesLocalOps(t *testing.T) {
 	waitText(t, app, "本周值得一读：把 RSS 当作整个互联网的通知层")
 	app.Press("id:chipTabs >> text:未读")
 	app.WaitUntil(3*time.Second, func() bool {
-		return !hasExactText(app, "GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+		return !hasExactText(app, "在京都拍的清晨照片（自己发的图片消息）")
 	})
 	app.Press("id:chipTabs >> text:全部")
 	app.WaitUntil(3*time.Second, func() bool {

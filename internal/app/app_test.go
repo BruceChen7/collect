@@ -127,8 +127,8 @@ func TestDesktopListSelectAndStar(t *testing.T) {
 		t.Fatalf("desktop updated pill = %q, want 更新于 09:30", got)
 	}
 
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
-	waitText(t, app, "其余条目多为 AI 工具链与终端应用，适合周末扫读。")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
+	waitText(t, app, "要点：协议层不变，变的是客户端——统一的时间线、原文抽取、离线全文。")
 	if len(app.Query("role:button 归档")) != 0 {
 		t.Fatal("detail archive button should be removed")
 	}
@@ -146,8 +146,8 @@ func TestDesktopDetailChromeIsClean(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
 	waitText(t, app, "COLLECT")
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
-	waitText(t, app, "其余条目多为 AI 工具链与终端应用，适合周末扫读。")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
+	waitText(t, app, "要点：协议层不变，变的是客户端——统一的时间线、原文抽取、离线全文。")
 
 	if app.Exists("id:originalLinkCard") {
 		t.Fatal("desktop detail should not repeat the open-original action in a link card")
@@ -174,8 +174,8 @@ func TestDesktopSearch(t *testing.T) {
 	)
 	waitText(t, app, "COLLECT")
 	app.Press("id:chipTabs >> text:全部")
-	app.Type("id:search", "SQLite")
-	waitText(t, app, "SQLite 成为个人知识库引擎")
+	app.Type("id:search", "Linkwarden")
+	waitText(t, app, "Linkwarden vs Raindrop：自托管书签管理器的取舍清单")
 	app.WaitUntil(3*time.Second, func() bool {
 		return !app.Exists("text:在京都拍的清晨照片")
 	})
@@ -786,10 +786,10 @@ func TestCmdKFocusesSearch(t *testing.T) {
 	waitText(t, app, "COLLECT")
 	app.Press("id:chipTabs >> text:全部")
 	app.Key("mod+k")
-	for _, r := range "SQLite" {
+	for _, r := range "Linkwarden" {
 		app.Key(string(r))
 	}
-	waitText(t, app, "SQLite 成为个人知识库引擎")
+	waitText(t, app, "Linkwarden vs Raindrop：自托管书签管理器的取舍清单")
 	app.WaitUntil(3*time.Second, func() bool {
 		return !app.Exists("text:在京都拍的清晨照片")
 	})
@@ -1106,7 +1106,7 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
 
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
 	waitText(t, app, "收藏时间（来源侧）")
 
 	app.Press("role:button 返回")
@@ -1116,12 +1116,12 @@ func TestMobileListToDetailAndBack(t *testing.T) {
 func TestDetailHeaderOmitsSourceAndKindLabels(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
 	waitText(t, app, "收藏时间（来源侧）")
 	if app.Exists("text:文章") {
 		t.Fatal("detail header should not show the kind badge")
 	}
-	if n := len(app.Query(`text:"RSS · GitHub Trending"`)); n != 1 {
+	if n := len(app.Query(`text:"Telegram Saved · Telegram Saved Messages"`)); n != 1 {
 		t.Fatalf("source line occurrences = %d, want only the provenance row", n)
 	}
 }
@@ -1137,14 +1137,17 @@ func TestMobileBackRestoresListScrollPosition(t *testing.T) {
 				items = append(items, model.Item{
 					Source: model.SourceRSS, ExternalID: fmt.Sprintf("mobile-%02d", i), Kind: model.KindArticle,
 					Title: fmt.Sprintf("Mobile Item %02d", i), Body: fmt.Sprintf("mobile body %02d", i),
-					URL: fmt.Sprintf("https://example.com/mobile/%02d", i), Unread: true,
+					URL: fmt.Sprintf("https://example.com/mobile/%02d", i), FeedURL: "https://example.com/mobile.xml", Unread: true,
 					SavedAt: base.Add(-time.Duration(i) * time.Minute),
 				})
 			}
 			st.Upsert(items)
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/mobile.xml", Title: "Mobile Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
@@ -1205,7 +1208,7 @@ func TestMobileSystemBackReturnsFromDetail(t *testing.T) {
 		nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}),
 	)
 	waitText(t, app, "收件箱")
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
 	waitText(t, app, "收藏时间（来源侧）")
 
 	unhandled := app.BackUnhandled
@@ -1235,7 +1238,7 @@ func TestMobileDetailClearsSafeAreaAndFitsToolbar(t *testing.T) {
 		}),
 	)
 	waitText(t, app, "收件箱")
-	app.Press("text:GitHub Trending: 本周热门的 Go 与 Rust 桌面项目")
+	app.Press("text:本周值得一读：把 RSS 当作整个互联网的通知层")
 	waitText(t, app, "收藏时间（来源侧）")
 
 	for _, sel := range []string{"id:openOriginal", "id:starToggle", "role:button 删除", "role:button 复制链接", "role:button 返回"} {
@@ -3349,14 +3352,17 @@ func TestRSSEnrichmentContinuesPastBatchCap(t *testing.T) {
 					Source: model.SourceRSS, ExternalID: fmt.Sprintf("story-%02d", i),
 					Kind: model.KindArticle, Title: fmt.Sprintf("Story %02d", i),
 					Body: "short feed summary", URL: fmt.Sprintf("https://example.com/story-%02d", i),
-					Unread: true, SavedAt: base.Add(-time.Duration(i) * time.Minute),
+					FeedURL: "https://example.com/feed.xml", Unread: true, SavedAt: base.Add(-time.Duration(i) * time.Minute),
 				})
 			}
 			st.Upsert(items)
 
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root,
@@ -3402,12 +3408,16 @@ func TestRSSFullTextFailureRetriesInNextSession(t *testing.T) {
 
 	seedSettings := func(dataDir string) {
 		_ = os.MkdirAll(dataDir, 0o755)
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Retry Feed"}},
+			FeedsSeeded: true,
+		})
 	}
 	seedItem := model.Item{
 		Source: model.SourceRSS, ExternalID: "retry-1", Kind: model.KindArticle,
 		Title: "Retry Story", Body: "short feed summary", URL: "https://example.com/retry",
-		Unread: true, SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+		FeedURL: "https://example.com/feed.xml",
+		Unread:  true, SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
 	}
 	var dataDir1 string
 	firstRoot := func(cx *core.Scope) core.Node {
@@ -3478,13 +3488,16 @@ func TestRSSDetailRendersSanitizedHTMLInWebView(t *testing.T) {
 			st.Upsert([]model.Item{{
 				Source: model.SourceRSS, ExternalID: "rich-1", Kind: model.KindArticle,
 				Title: "Rich Story", Body: "Rich body paragraph with link.",
-				ContentHTML: bodyHTML, URL: "https://example.com/story", Unread: true,
+				ContentHTML: bodyHTML, URL: "https://example.com/story", FeedURL: "https://example.com/feed.xml", Unread: true,
 				SavedAt: time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
 			}})
 
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root,
@@ -3534,13 +3547,16 @@ func TestRSSEnrichmentRendersExtractedHTMLInWebView(t *testing.T) {
 			st.Upsert([]model.Item{{
 				Source: model.SourceRSS, ExternalID: "enrich-rich", Kind: model.KindArticle,
 				Title: "Enriched Rich Story", Body: "short feed summary",
-				URL: "https://example.com/rich", Unread: true,
+				URL: "https://example.com/rich", FeedURL: "https://example.com/feed.xml", Unread: true,
 				SavedAt: time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC),
 			}})
 
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root,
@@ -3575,19 +3591,22 @@ func TestRSSDetailDoesNotReloadOnMarkReadStarOrUnrelatedEnrichment(t *testing.T)
 					Source: model.SourceRSS, ExternalID: "rich-selected", Kind: model.KindArticle,
 					Title: "Selected Rich Story", Body: "Selected summary",
 					ContentHTML: "<p>Selected rich body</p>", URL: "https://example.com/selected",
-					HTMLChecked: true, Unread: true,
+					FeedURL: "https://example.com/feed.xml", HTMLChecked: true, Unread: true,
 					SavedAt: time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC),
 				},
 				{
 					Source: model.SourceRSS, ExternalID: "summary-other", Kind: model.KindArticle,
 					Title: "Other Summary Story", Body: "Article URL: https://example.com/other",
-					URL: "https://example.com/other", Unread: true,
+					URL: "https://example.com/other", FeedURL: "https://example.com/feed.xml", Unread: true,
 					SavedAt: time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
 				},
 			})
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root,
@@ -3657,14 +3676,17 @@ func TestAllItemsFastScrollShowsRowsAtDeepOffset(t *testing.T) {
 				items = append(items, model.Item{
 					Source: model.SourceRSS, ExternalID: fmt.Sprintf("item-%02d", i), Kind: model.KindArticle,
 					Title: fmt.Sprintf("Scroll Item %02d", i), Body: fmt.Sprintf("scroll body %02d", i),
-					URL: fmt.Sprintf("https://example.com/%02d", i), Unread: true,
+					URL: fmt.Sprintf("https://example.com/%02d", i), FeedURL: "https://example.com/feed.xml", Unread: true,
 					SavedAt: base.Add(-time.Duration(i) * time.Minute),
 				})
 			}
 			st.Upsert(items)
 			_ = st.Close()
 		}
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
 		return Root(cx)
 	}
 	app := nsgotest.Start(t, root,
@@ -3761,6 +3783,122 @@ func TestDeleteRSSFeedRemovesUnstarredRelatedArticles(t *testing.T) {
 	if app.Exists("text:Feed A Legacy Story") || app.Exists("text:Feed A Old Story") {
 		t.Fatal("unstarred feed articles remain in UI")
 	}
+}
+
+func TestFreshInstallDemoHasNoRSSItems(t *testing.T) {
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		items := st.Items()
+		if len(items) == 0 {
+			return false
+		}
+		for _, it := range items {
+			if it.Source == model.SourceRSS {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func TestStartupReconcileRemovesOrphanLegacyRSS(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		base := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceRSS, ExternalID: "orphan", Kind: model.KindArticle,
+					Title: "旧订阅孤儿文章", Body: "old", Container: "旧订阅", Unread: true, SavedAt: base,
+				},
+				{
+					Source: model.SourceRSS, ExternalID: "orphan-starred", Kind: model.KindArticle,
+					Title: "旧订阅星标文章", Body: "starred", Container: "旧订阅",
+					Starred: true, Unread: true, SavedAt: base.Add(-time.Minute),
+				},
+				{
+					Source: model.SourceRaindrop, ExternalID: "kept", Kind: model.KindLink,
+					Title: "保留收藏", Body: "keep", Unread: true, SavedAt: base.Add(-2 * time.Minute),
+				},
+			})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	waitText(t, app, "保留收藏")
+	waitText(t, app, "旧订阅星标文章")
+	if app.Exists("text:旧订阅孤儿文章") {
+		t.Fatal("orphan legacy RSS item still visible after startup reconcile")
+	}
+}
+
+func TestDeleteRSSFeedMatchesResolvedContainer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Doc Feed Title</title><item><title>Resolved Feed Story</title><link>https://example.com/resolved</link><guid>resolved-1</guid><pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate><description>resolved body</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: srv.URL}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.Press("id:syncRSSBtn")
+	waitText(t, app, "Resolved Feed Story")
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	app.WaitUntil(3*time.Second, func() bool {
+		s, err := loadSettings(settingsPath)
+		return err == nil && len(s.Feeds) == 1 && s.Feeds[0].Container == "Doc Feed Title"
+	})
+	openSettingsPane(t, app, "rss")
+	app.Press("id:deleteFeed-0")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:已删除订阅：" + srv.URL)
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		st, err := store.Open(filepath.Join(dataDir, "items.json"))
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		for _, it := range st.Items() {
+			if it.Key() == "rss:resolved-1" {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestTelegramImageDownloadsHDOnSelection(t *testing.T) {

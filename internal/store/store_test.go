@@ -305,6 +305,137 @@ func TestDeleteRSSFeedRemovesOnlyRelatedArticles(t *testing.T) {
 	}
 }
 
+func TestDeleteRSSFeedUsesObservedContainer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	linked := sample("linked", t1)
+	linked.Container = "Feed Document Title"
+	linked.FeedURL = "https://example.com/feed.xml"
+	legacy := sample("legacy", t1)
+	legacy.Container = "Feed Document Title"
+	other := sample("other", t1)
+	other.Container = "Feed Document Title"
+	other.FeedURL = "https://example.com/other.xml"
+	s.Upsert([]model.Item{linked, legacy, other})
+
+	if got := s.DeleteRSSFeed("https://example.com/feed.xml"); got != 2 {
+		t.Fatalf("DeleteRSSFeed = %d, want 2", got)
+	}
+	keys := map[string]bool{}
+	for _, it := range s.Items() {
+		keys[it.Key()] = true
+	}
+	if keys["rss:linked"] || keys["rss:legacy"] {
+		t.Fatalf("related items remain: %v", keys)
+	}
+	if !keys["rss:other"] {
+		t.Fatalf("unrelated feed item removed: %v", keys)
+	}
+}
+
+func TestReconcileRSSFeedsLinksLegacyAndRemovesOrphans(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	active := sample("active", t1)
+	active.Container = "Feed A"
+	active.FeedURL = "https://example.com/a.xml"
+	inactive := sample("inactive", t1)
+	inactive.FeedURL = "https://example.com/gone.xml"
+	inactiveStarred := sample("inactive-starred", t1)
+	inactiveStarred.FeedURL = "https://example.com/gone.xml"
+	inactiveStarred.Starred = true
+	legacy := sample("legacy", t1)
+	legacy.Container = "Feed A"
+	legacyOrphan := sample("legacy-orphan", t1)
+	legacyOrphan.Container = "Old Feed"
+	legacyOrphanStarred := sample("legacy-orphan-starred", t1)
+	legacyOrphanStarred.Container = "Old Feed"
+	legacyOrphanStarred.Starred = true
+	other := model.Item{Source: model.SourceRaindrop, ExternalID: "r-1", Kind: model.KindLink, Title: "Raindrop", Unread: true}
+	s.Upsert([]model.Item{active, inactive, inactiveStarred, legacy, legacyOrphan, legacyOrphanStarred, other})
+
+	removed, linked := s.ReconcileRSSFeeds(map[string][]string{
+		"https://example.com/a.xml": {"Feed A"},
+	})
+	if removed != 2 || linked != 1 {
+		t.Fatalf("ReconcileRSSFeeds = removed %d, linked %d; want 2, 1", removed, linked)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]model.Item{}
+	for _, it := range reopened.Items() {
+		got[it.Key()] = it
+	}
+	if len(got) != 5 {
+		t.Fatalf("reconciled item count = %d, want 5: %v", len(got), got)
+	}
+	if got["rss:legacy"].FeedURL != "https://example.com/a.xml" {
+		t.Fatalf("legacy FeedURL = %q, want active feed", got["rss:legacy"].FeedURL)
+	}
+	if _, ok := got["rss:inactive"]; ok {
+		t.Fatal("inactive feed item was not removed")
+	}
+	if _, ok := got["rss:legacy-orphan"]; ok {
+		t.Fatal("legacy orphan was not removed")
+	}
+	for _, key := range []string{"rss:active", "rss:inactive-starred", "rss:legacy-orphan-starred", "raindrop:r-1"} {
+		if _, ok := got[key]; !ok {
+			t.Fatalf("kept item %s missing: %v", key, got)
+		}
+	}
+}
+
+func TestReconcileRSSFeedsKeepsLegacyWhenActiveFeedUnresolved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	legacy := sample("legacy", t1)
+	legacy.Container = "Feed Document Title"
+	s.Upsert([]model.Item{legacy})
+
+	removed, linked := s.ReconcileRSSFeeds(map[string][]string{
+		"https://example.com/feed.xml": nil,
+	})
+	if removed != 0 || linked != 0 {
+		t.Fatalf("ReconcileRSSFeeds = removed %d, linked %d; want 0, 0", removed, linked)
+	}
+	if items := s.Items(); len(items) != 1 {
+		t.Fatalf("legacy item removed while active feed unresolved: %v", items)
+	}
+
+	observed := sample("observed", t1)
+	observed.Container = "Feed Document Title"
+	observed.FeedURL = "https://example.com/feed.xml"
+	s.Upsert([]model.Item{observed})
+	removed, linked = s.ReconcileRSSFeeds(map[string][]string{
+		"https://example.com/feed.xml": nil,
+	})
+	if removed != 0 || linked != 1 {
+		t.Fatalf("ReconcileRSSFeeds with observed container = removed %d, linked %d; want 0, 1", removed, linked)
+	}
+	for _, it := range s.Items() {
+		if it.Key() == "rss:legacy" && it.FeedURL != "https://example.com/feed.xml" {
+			t.Fatalf("legacy FeedURL = %q, want observed active feed", it.FeedURL)
+		}
+	}
+}
+
 func TestDeleteItemRebuildsIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "items.json")
 	s, err := Open(path)

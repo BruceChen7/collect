@@ -158,6 +158,7 @@ func Root(cx *core.Scope) core.Node {
 		}
 		cfg.FeedsSeeded = true
 	}
+	st.ReconcileRSSFeeds(rssFeedAliases(cfg.Feeds))
 
 	a := &app{
 		cx:              cx,
