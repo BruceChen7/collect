@@ -32,25 +32,25 @@ type syncView struct {
 }
 
 func (v syncView) railStatus() string {
-	if v.Busy {
+	switch v.phase() {
+	case syncPhaseRunning:
 		return "同步中"
-	}
-	if !v.Configured {
+	case syncPhaseUnconfigured:
 		return "未配置"
-	}
-	if v.Error != "" {
+	case syncPhaseFailed:
 		return "同步失败"
+	default:
+		return "已配置"
 	}
-	return "已配置"
 }
 
 func (v syncView) title() string { return "多端状态同步" }
 
 func (v syncView) statusText() string {
-	if v.Busy {
+	switch v.phase() {
+	case syncPhaseRunning:
 		return "正在同步多端状态…"
-	}
-	if !v.Configured {
+	case syncPhaseUnconfigured:
 		return "未配置：填写 Cloudflare Worker 地址与同步密钥（两台设备填同一个密钥），保存后可立即同步。只同步星标、已读、删除状态与 RSS 订阅列表，不同步正文、设置与来源凭据。"
 	}
 	last := "尚未同步"
@@ -58,19 +58,19 @@ func (v syncView) statusText() string {
 		last = "上次同步 " + v.LastSync.Local().Format("2006-01-02 15:04")
 	}
 	s := fmt.Sprintf("已配置：%s · 待推送 %d 条。启动 App 时自动同步，也可随时点「立即同步」；只同步星标、已读、删除状态与 RSS 订阅列表。", last, v.Pending)
-	if v.Error != "" {
+	if v.phase() == syncPhaseFailed {
 		s += " 最近错误：" + v.Error
 	}
 	return s
 }
 
 func (v syncView) pill() (string, settingsui.TokenTone) {
-	switch {
-	case v.Busy:
+	switch v.phase() {
+	case syncPhaseRunning:
 		return "同步中", settingsui.TokenToneNeutral
-	case !v.Configured:
+	case syncPhaseUnconfigured:
 		return "未配置", settingsui.TokenToneNeutral
-	case v.Error != "":
+	case syncPhaseFailed:
 		return "同步失败", settingsui.TokenToneDanger
 	default:
 		return "已配置", settingsui.TokenToneAccent
@@ -101,8 +101,7 @@ func (a *app) syncSettingsView() settingsui.SyncView {
 }
 
 func (a *app) refreshSyncState() {
-	a.syncSeq++
-	seq := a.syncSeq
+	seq := a.syncRun.nextSeq()
 	cx := a.cx
 	go func() {
 		key, ok, _ := a.secrets.Get(secretSyncKey)
@@ -114,7 +113,7 @@ func (a *app) refreshSyncState() {
 			}
 		}
 		cx.Post(func() {
-			if seq != a.syncSeq {
+			if a.syncRun.stale(seq) {
 				return
 			}
 			v := a.syncView.Get()
@@ -138,14 +137,14 @@ func (a *app) onSyncForeground() {
 }
 
 func (a *app) tryAutoSyncStates() {
-	if !autoStateSyncOnLaunch || a.syncAutoTried {
+	if !autoStateSyncOnLaunch || a.syncRun.auto.done() {
 		return
 	}
 	v := a.syncView.Get()
-	if !v.Configured || v.Busy {
+	if !v.Configured || v.phase() == syncPhaseRunning {
 		return
 	}
-	a.syncAutoTried = true
+	a.syncRun.auto.mark()
 	a.syncStates(true)
 }
 
@@ -249,7 +248,7 @@ func (a *app) copySyncHash() {
 }
 
 func (a *app) clearSyncConfig() {
-	if a.syncView.Get().Busy {
+	if a.syncView.Get().phase() == syncPhaseRunning {
 		a.setSyncFeedback("多端同步正在进行中，完成后再清除配置。")
 		return
 	}
@@ -282,7 +281,7 @@ func (a *app) clearSyncConfig() {
 
 func (a *app) syncStates(auto bool) {
 	v := a.syncView.Get()
-	if v.Busy {
+	if v.phase() == syncPhaseRunning {
 		if !auto {
 			a.setSyncFeedback("多端同步正在进行中。")
 		}

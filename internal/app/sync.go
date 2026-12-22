@@ -28,17 +28,17 @@ func (a *app) syncAll() {
 }
 
 func (a *app) syncRaindrop() {
-	if a.busyRaindrop.Get() {
+	if a.sourceIsBusy(model.SourceRaindrop) {
 		return
 	}
-	a.busyRaindrop.Set(true)
+	a.setSourceBusy(model.SourceRaindrop, true)
 	a.setStatus("正在同步 Raindrop…")
 	cx := a.cx
 	go func() {
 		token, tokenErr := a.resolveRaindropToken()
 		if token == "" {
 			cx.Post(func() {
-				a.busyRaindrop.Set(false)
+				a.setSourceBusy(model.SourceRaindrop, false)
 				if errors.Is(tokenErr, core.ErrSecretsUnavailable) {
 					a.setStatus("Raindrop 未同步：当前平台没有安全存储，请用环境变量 RAINDROP_TOKEN 启动后点同步。")
 					return
@@ -53,7 +53,7 @@ func (a *app) syncRaindrop() {
 			added = a.st.Upsert(items)
 		}
 		cx.Post(func() {
-			a.busyRaindrop.Set(false)
+			a.setSourceBusy(model.SourceRaindrop, false)
 			if err != nil {
 				a.setStatus("Raindrop 同步失败：" + err.Error())
 				return
@@ -155,7 +155,7 @@ func (a *app) rssPollLoop(done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			a.cx.Post(func() {
-				if rssPollDue(a.rssLastSync, a.cfg.RSSPollIntervalMinutes, time.Now()) {
+				if a.rssPoll.due(a.cfg.RSSPollIntervalMinutes, time.Now()) {
 					a.syncRSS(true)
 				}
 			})
@@ -164,7 +164,7 @@ func (a *app) rssPollLoop(done <-chan struct{}) {
 }
 
 func (a *app) setRSSBusy(on bool) {
-	a.busyRSS.Set(on)
+	a.setSourceBusy(model.SourceRSS, on)
 }
 
 func (a *app) syncRSS(auto bool) {
@@ -175,14 +175,14 @@ func (a *app) syncRSS(auto bool) {
 		}
 		return
 	}
-	if a.busyRSS.Get() {
+	if a.sourceIsBusy(model.SourceRSS) {
 		if !auto {
 			a.setFeedback("RSS 同步已在进行中。")
 		}
 		return
 	}
 	a.setRSSBusy(true)
-	a.rssLastSync = time.Now()
+	a.rssPoll.mark(time.Now())
 	if !auto {
 		a.setStatus("正在轮询 RSS…")
 	}
@@ -278,12 +278,12 @@ func (a *app) syncTelegram() {
 }
 
 func (a *app) importTelegramFile(path string, onSuccess func(string)) {
-	if a.tgOp.blocks(a.busyTelegram.Get()) {
+	if a.tgOp.blocks(a.sourceIsBusy(model.SourceTelegram)) {
 		a.setFeedback("Telegram 同步/导入已在进行中。")
 		return
 	}
 	a.setStatus("正在导入 Telegram 导出文件…")
-	a.busyTelegram.Set(true)
+	a.setSourceBusy(model.SourceTelegram, true)
 	cx := a.cx
 	go func() {
 		items, err := (telegram.TelegramImport{Path: path}).Import(context.Background())
@@ -296,12 +296,12 @@ func (a *app) importTelegramFile(path string, onSuccess func(string)) {
 }
 
 func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
-	if a.tgOp.blocks(a.busyTelegram.Get()) {
+	if a.tgOp.blocks(a.sourceIsBusy(model.SourceTelegram)) {
 		a.setFeedback("Telegram 同步/导入已在进行中。")
 		return
 	}
 	a.setStatus("正在导入 Telegram 导出文件…")
-	a.busyTelegram.Set(true)
+	a.setSourceBusy(model.SourceTelegram, true)
 	cx := a.cx
 	go func() {
 		items, err := telegram.ParseTelegramExport(data)
@@ -314,7 +314,7 @@ func (a *app) importTelegramBytes(data []byte, onSuccess func(string)) {
 }
 
 func (a *app) finishTelegramImport(items []model.Item, added int, err error, onSuccess func(string)) {
-	a.busyTelegram.Set(false)
+	a.setSourceBusy(model.SourceTelegram, false)
 	a.refreshTelegramState()
 	if err != nil {
 		a.setFeedback("Telegram 导入失败：" + err.Error())

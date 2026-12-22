@@ -16,7 +16,7 @@ func TestFilterItems(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		chip  string
+		chip  chipFilter
 		query string
 		want  []string
 	}{

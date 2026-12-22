@@ -15,7 +15,19 @@ import (
 	sidebarui "collect/internal/ui/sidebar"
 )
 
-func (a *app) setEditing(v bool) { a.editing.Set(v) }
+func (a *app) setEditing(v bool) {
+	s := a.search.Get()
+	s.editing = v
+	a.search.Set(s)
+}
+
+func (a *app) setChip(v string) { a.chip.Set(chipFilter(v)) }
+
+func (a *app) setQuery(v string) {
+	s := a.search.Get()
+	s.query = v
+	a.search.Set(s)
+}
 
 func (a *app) countWhere(pred func(model.Item) bool) int {
 	n := 0
@@ -30,16 +42,16 @@ func (a *app) countWhere(pred func(model.Item) bool) int {
 func (a *app) sidebarProps() sidebarui.Props {
 	return sidebarui.Props{
 		CountWhere:       a.countWhere,
-		Chip:             func() string { return a.chip.Get() },
-		SetChip:          func(v string) { a.chip.Set(v) },
-		Query:            func() string { return a.query.Get() },
-		SetQuery:         func(v string) { a.query.Set(v) },
+		Chip:             func() string { return string(a.chip.Get()) },
+		SetChip:          a.setChip,
+		Query:            func() string { return a.search.Get().query },
+		SetQuery:         a.setQuery,
 		SearchRef:        a.searchRef,
 		SetEditing:       a.setEditing,
 		Status:           func() string { return a.status.Get() },
-		BusyRaindrop:     func() bool { return a.busyRaindrop.Get() },
-		BusyRSS:          func() bool { return a.busyRSS.Get() },
-		BusyTelegram:     func() bool { return a.busyTelegram.Get() },
+		BusyRaindrop:     func() bool { return a.sourceBusy.Get().Raindrop },
+		BusyRSS:          func() bool { return a.sourceBusy.Get().RSS },
+		BusyTelegram:     func() bool { return a.sourceBusy.Get().Telegram },
 		BusyYouTube:      func() bool { return a.ytView.Get().Busy },
 		TelegramLoggedIn: a.telegramLoggedIn,
 		SourceUpdatedAt:  func(s model.Source) time.Time { return latestSourceSyncedAt(a.items.Get(), s) },
@@ -53,10 +65,10 @@ func (a *app) sidebarProps() sidebarui.Props {
 
 func (a *app) listProps() listui.Props {
 	return listui.Props{
-		Chip:       func() string { return a.chip.Get() },
-		SetChip:    func(v string) { a.chip.Set(v) },
-		Query:      func() string { return a.query.Get() },
-		SetQuery:   func(v string) { a.query.Set(v) },
+		Chip:       func() string { return string(a.chip.Get()) },
+		SetChip:    a.setChip,
+		Query:      func() string { return a.search.Get().query },
+		SetQuery:   a.setQuery,
 		SearchRef:  a.searchRef,
 		SetEditing: a.setEditing,
 		Filtered:   func() []model.Item { return a.filtered.Get() },
@@ -70,16 +82,17 @@ func (a *app) listProps() listui.Props {
 				return len(a.items.Get())
 			}
 		},
-		SelectedKey: func() string { return a.sel.Get() },
+		SelectedKey: func() string { return a.selection.Get().key },
 		SelectKey:   a.selectKey,
 		Status:      func() string { return a.status.Get() },
 		UpdatedAt:   func() time.Time { return latestSyncedAt(a.items.Get()) },
 		BusyAll: func() bool {
-			return a.busyRaindrop.Get() || a.busyRSS.Get() || a.busyTelegram.Get() || a.ytView.Get().Busy
+			b := a.sourceBusy.Get()
+			return b.Raindrop || b.RSS || b.Telegram || a.ytView.Get().Busy
 		},
 		OnSyncAll:   a.syncAll,
 		OnSettings:  a.openSettings,
-		CloseDetail: func() { a.detailOpen.Set(false) },
+		CloseDetail: a.closeDetail,
 	}
 }
 
@@ -87,20 +100,22 @@ func (a *app) detailProps(compact bool) detailui.Props {
 	return detailui.Props{
 		Selected:        func() *model.Item { return a.selected.Get() },
 		Compact:         compact,
-		OnBack:          func() { a.detailOpen.Set(false) },
+		OnBack:          a.closeDetail,
 		OnOpenOriginal:  a.openOriginal,
 		OnToggleStar:    a.toggleStar,
 		OnDelete:        a.requestDeleteSelected,
 		OnCopyLink:      a.copySelectedLink,
 		CanLoadOriginal: a.canLoadTelegramOriginal,
 		OriginalBusy: func(it model.Item) bool {
-			return a.tgOriginalBusy.Get() && a.tgOriginalKey.Get() == it.Key()
+			v := a.tgOriginalView.Get()
+			return v.busy && v.key == it.Key()
 		},
 		OriginalMessage: func(it model.Item) string {
-			if a.tgOriginalErrKey.Get() != it.Key() {
+			v := a.tgOriginalView.Get()
+			if v.errKey != it.Key() {
 				return ""
 			}
-			return a.tgOriginalErrMsg.Get()
+			return v.errMsg
 		},
 		OnLoadOriginal: a.loadSelectedOriginal,
 	}

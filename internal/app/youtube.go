@@ -70,7 +70,7 @@ func (a *app) refreshYouTubeState() {
 			v.CustomSaved = strings.TrimSpace(customID) != ""
 			v.Liked = a.cfg.youtubeLikedValue()
 			v.Playlists = append([]youtubePlaylistSetting(nil), a.cfg.YouTubePlaylists...)
-			if !v.waiting() && !v.Busy && v.Status != settingsui.YouTubeStatusExpired {
+			if !a.ytAuth.waiting() && !a.ytSync.running() && v.Status != settingsui.YouTubeStatusExpired {
 				v.Status = initialYouTubeStatus(hasRefresh, hasClient)
 				if v.Status != settingsui.YouTubeStatusConnected {
 					v.Channel = ""
@@ -88,16 +88,15 @@ func (a *app) tryAutoSyncYouTube() {
 		return
 	}
 	v := a.ytView.Get()
-	if !v.connected() || a.ytAutoSynced || v.Busy {
+	if !v.connected() || a.ytSync.running() || !a.ytAuto.try() {
 		return
 	}
-	a.ytAutoSynced = true
 	a.syncYouTube(true)
 }
 
 func (a *app) connectYouTube() {
 	v := a.ytView.Get()
-	if v.waiting() || v.Busy {
+	if a.ytAuth.waiting() || a.ytSync.running() {
 		return
 	}
 	if v.Status == settingsui.YouTubeStatusNeedsClient {
@@ -114,7 +113,7 @@ func (a *app) connectYouTube() {
 
 func (a *app) startYouTubeAuth(clientID, clientSecret string) {
 	v := a.ytView.Get()
-	if v.waiting() {
+	if a.ytAuth.waiting() {
 		return
 	}
 	if clientID == "" || clientSecret == "" {
@@ -173,12 +172,9 @@ func (a *app) startYouTubeAuth(clientID, clientSecret string) {
 	})
 	srv := &http.Server{Handler: handler}
 
-	a.ytAuthSeq++
-	seq := a.ytAuthSeq
 	prev := v.Status
-	a.ytPrevStatus = prev
 	ctx, cancel := context.WithCancel(context.Background())
-	a.ytAuthCancel = cancel
+	seq := a.ytAuth.start(prev, cancel)
 	v.Status = settingsui.YouTubeStatusWaiting
 	v.Error = ""
 	a.ytView.Set(v)
@@ -189,7 +185,7 @@ func (a *app) startYouTubeAuth(clientID, clientSecret string) {
 			return
 		}
 		a.cx.Post(func() {
-			if seq != a.ytAuthSeq {
+			if a.ytAuth.stale(seq) {
 				return
 			}
 			a.setYouTubeFeedback("无法打开系统浏览器；请检查浏览器后点「取消」再重试。")
@@ -261,26 +257,21 @@ func (a *app) startYouTubeAuth(clientID, clientSecret string) {
 }
 
 func (a *app) cancelYouTubeAuth() {
-	v := a.ytView.Get()
-	if !v.waiting() {
+	prev, ok := a.ytAuth.cancelWaiting()
+	if !ok {
 		return
 	}
-	a.ytAuthSeq++
-	if a.ytAuthCancel != nil {
-		a.ytAuthCancel()
-		a.ytAuthCancel = nil
-	}
-	v.Status = normalizeYouTubeAuthStatus(a.ytPrevStatus)
+	v := a.ytView.Get()
+	v.Status = normalizeYouTubeAuthStatus(prev)
 	v.Error = ""
 	a.ytView.Set(v)
 	a.setYouTubeFeedback("已取消 YouTube 授权。")
 }
 
 func (a *app) applyYouTubeAuthOutcome(seq int, out ytAuthOutcome) {
-	if seq != a.ytAuthSeq {
+	if !a.ytAuth.finish(seq) {
 		return
 	}
-	a.ytAuthCancel = nil
 	v := a.ytView.Get()
 	if out.errText != "" {
 		v.Status = normalizeYouTubeAuthStatus(out.status)
@@ -289,8 +280,7 @@ func (a *app) applyYouTubeAuthOutcome(seq int, out ytAuthOutcome) {
 		a.setYouTubeFeedback(out.errText)
 		return
 	}
-	a.ytAccessToken = out.token.AccessToken
-	a.ytAccessExpiry = out.token.ExpiresAt
+	a.ytToken.set(out.token.AccessToken, out.token.ExpiresAt)
 	v.Status = settingsui.YouTubeStatusConnected
 	v.Channel = out.channel
 	v.Error = ""
@@ -320,19 +310,14 @@ func (a *app) applyYouTubeAuthOutcome(seq int, out ytAuthOutcome) {
 }
 
 func (a *app) disconnectYouTube() {
-	v := a.ytView.Get()
-	if v.waiting() {
+	if a.ytAuth.waiting() {
 		a.cancelYouTubeAuth()
 	}
-	a.ytAuthSeq++
-	if a.ytAuthCancel != nil {
-		a.ytAuthCancel()
-		a.ytAuthCancel = nil
-	}
+	a.ytAuth.invalidate()
 	a.ytStateSeq++
-	a.ytSyncSeq++
-	a.ytAccessToken, a.ytAccessExpiry = "", time.Time{}
-	a.ytAutoSynced = false
+	a.ytSync.reset()
+	a.ytToken.clear()
+	a.ytAuto.reset()
 	cur := a.ytView.Get()
 	cur.Busy = false
 	a.ytView.Set(cur)
@@ -458,13 +443,13 @@ func (a *app) clearYouTubeCustomClient() {
 
 func (a *app) syncYouTube(auto bool) {
 	v := a.ytView.Get()
-	if v.Busy {
+	if a.ytSync.running() {
 		if !auto {
 			a.setYouTubeFeedback("YouTube 同步已在进行中。")
 		}
 		return
 	}
-	if v.waiting() {
+	if a.ytAuth.waiting() {
 		if !auto {
 			a.setYouTubeFeedback("YouTube 授权进行中，完成后再同步。")
 		}
@@ -483,8 +468,7 @@ func (a *app) syncYouTube(auto bool) {
 		}
 		return
 	}
-	a.ytSyncSeq++
-	seq := a.ytSyncSeq
+	seq := a.ytSync.begin()
 	v.Busy = true
 	a.ytView.Set(v)
 	if !auto {
@@ -492,8 +476,7 @@ func (a *app) syncYouTube(auto bool) {
 	}
 	cx := a.cx
 	customID := a.cfg.YouTubeCustomClientID
-	accessToken := a.ytAccessToken
-	accessExpiry := a.ytAccessExpiry
+	accessToken := a.ytToken.accessToken
 	channel := v.Channel
 	go func() {
 		httpClient := &http.Client{Timeout: 30 * time.Second}
@@ -511,7 +494,7 @@ func (a *app) syncYouTube(auto bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		tok := youtube.Token{AccessToken: accessToken}
-		needRefresh := strings.TrimSpace(accessToken) == "" || (!accessExpiry.IsZero() && time.Until(accessExpiry) < time.Minute)
+		needRefresh := a.ytToken.needsRefresh(time.Now())
 		refresh := func() (youtube.Token, bool) {
 			newTok, err := youtube.RefreshToken(ctx, httpClient, clientID, clientSecret, refreshTok)
 			if err != nil {
@@ -611,17 +594,12 @@ func fetchYouTubeLists(ctx context.Context, client *youtube.Client, liked bool, 
 }
 
 func (a *app) applyYouTubeSyncResult(seq int, res ytSyncResult) {
-	if seq != a.ytSyncSeq {
+	if !a.ytSync.finish(seq) {
 		return
 	}
 	v := a.ytView.Get()
 	v.Busy = false
-	if res.token.AccessToken != "" {
-		a.ytAccessToken = res.token.AccessToken
-		if !res.token.ExpiresAt.IsZero() {
-			a.ytAccessExpiry = res.token.ExpiresAt
-		}
-	}
+	a.ytToken.set(res.token.AccessToken, res.token.ExpiresAt)
 	if res.err != nil {
 		if res.status != "" {
 			v.Status = res.status
@@ -629,7 +607,7 @@ func (a *app) applyYouTubeSyncResult(seq int, res ytSyncResult) {
 		v.Error = res.err.Error()
 		if res.status == settingsui.YouTubeStatusExpired || errors.Is(res.err, youtube.ErrAuthExpired) {
 			v.Status = settingsui.YouTubeStatusExpired
-			a.ytAccessToken, a.ytAccessExpiry = "", time.Time{}
+			a.ytToken.clear()
 		}
 		a.ytView.Set(v)
 		a.setYouTubeFeedback(youtubeSyncErrorText(res.err))

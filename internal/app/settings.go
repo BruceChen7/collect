@@ -161,7 +161,7 @@ func (a *app) closeSettings() {
 	a.rssURLDraft.Set("")
 	a.rssTitleDraft.Set("")
 	a.syncKeyDraft.Set("")
-	a.editing.Set(false)
+	a.setEditing(false)
 	a.settingsOpen.Set(false)
 }
 

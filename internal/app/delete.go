@@ -21,12 +21,11 @@ func (a *app) requestDeleteSelected() {
 		return
 	}
 	cp := *it
-	a.deleteCandidate.Set(&cp)
-	a.deleteOpen.Set(true)
+	a.deleteDlg.Set(deleteDialogState{target: &cp})
 }
 
 func (a *app) currentDeleteTarget() *model.Item {
-	return a.deleteCandidate.Get()
+	return a.deleteDlg.Get().target
 }
 
 func canDeleteTelegramRemote(it model.Item, loggedIn bool) bool {
@@ -45,13 +44,16 @@ func telegramDeleteUnavailableReason(it model.Item, loggedIn bool) string {
 }
 
 func (a *app) closeDeleteDialog() {
-	a.deleteOpen.Set(false)
-	a.deleteCandidate.Set(nil)
+	a.deleteDlg.Set(deleteDialogState{})
+}
+
+func (a *app) deleteKind() deleteDialogKind {
+	return a.deleteDlg.Get().kind(a.telegramLoggedIn())
 }
 
 func (a *app) deleteAlert(title string, desc func() string, actions []ui.AlertAction) ui.AlertDialog {
 	return ui.AlertDialog{
-		Open: func() bool { return a.deleteOpen.Get() },
+		Open: func() bool { return a.deleteDlg.Get().open() },
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
 				a.closeDeleteDialog()
@@ -104,33 +106,17 @@ func (a *app) deleteDialogNodes() []core.Node {
 		{Text: "删除", Variant: ui.ButtonDanger, Role: core.AlertDestructive, TestID: "deleteConfirm",
 			OnPress: a.deleteLocalSelected},
 	})
-	target := func() (*model.Item, bool) {
-		if !a.deleteOpen.Get() {
-			return nil, false
-		}
-		it := a.currentDeleteTarget()
-		return it, it != nil
-	}
 	return []core.Node{
 		core.Show{
-			When: func() bool {
-				it, ok := target()
-				return ok && it.Source != model.SourceTelegram
-			},
+			When: func() bool { return a.deleteKind() == deleteDialogGeneric },
 			Then: func(*core.Scope) core.Node { return generic },
 		},
 		core.Show{
-			When: func() bool {
-				it, ok := target()
-				return ok && it.Source == model.SourceTelegram && canDeleteTelegramRemote(*it, a.telegramLoggedIn())
-			},
+			When: func() bool { return a.deleteKind() == deleteDialogTelegramChoice },
 			Then: func(*core.Scope) core.Node { return telegramChoice },
 		},
 		core.Show{
-			When: func() bool {
-				it, ok := target()
-				return ok && it.Source == model.SourceTelegram && !canDeleteTelegramRemote(*it, a.telegramLoggedIn())
-			},
+			When: func() bool { return a.deleteKind() == deleteDialogTelegramLocalOnly },
 			Then: func(*core.Scope) core.Node { return telegramLocalOnly },
 		},
 	}
@@ -214,7 +200,7 @@ func (a *app) deleteTelegramMessage(ctx context.Context, apiID int, sessionPath,
 
 func (a *app) deleteLocalItem(it model.Item) bool {
 	if it.Source == model.SourceTelegram {
-		if a.tgThumbKey == it.Key() {
+		if a.tgThumb.active(it.Key()) {
 			a.cancelTelegramThumb()
 		}
 		a.cancelTelegramPrefetch()

@@ -123,15 +123,15 @@ func updateViewState(info core.AppInfo, st updater.State, auto, checking bool) s
 }
 
 func (a *app) updateView() settingsui.UpdateView {
-	return updateViewState(core.App(), updater.Status(a.cx), a.updateAuto.Get(), a.updateChecking.Get())
+	return updateViewState(core.App(), updater.Status(a.cx), a.updateAuto.Get(), a.updateCheck.Get().checking())
 }
 
 func (a *app) syncUpdateAuto() {
-	if a.updateAutoReady || a.updateAuto == nil {
+	if a.updateReady.done() || a.updateAuto == nil {
 		return
 	}
 	a.updateAuto.Set(updater.Status(a.cx).AutomaticChecks)
-	a.updateAutoReady = true
+	a.updateReady.mark()
 }
 
 const (
@@ -154,10 +154,11 @@ func watchesUpdateAnswer(st updater.State, native bool, wall time.Time) bool {
 }
 
 func (a *app) checkUpdates() {
-	if a.updateChecking.Get() {
+	state := a.updateCheck.Get()
+	if !state.begin() {
 		return
 	}
-	a.updateChecking.Set(true)
+	a.updateCheck.Set(state)
 	a.cx.Run(func() {
 		started := a.cx.Now()
 		base := updater.Status(a.cx)
@@ -168,14 +169,12 @@ func (a *app) checkUpdates() {
 			stopWatch func()
 			stopMin   func() bool
 			stopMax   func() bool
-			finished  bool
-			answered  bool
+			run       updateRun
 		)
 		finish := func() {
-			if finished {
+			if !run.finish() {
 				return
 			}
-			finished = true
 			if stopWatch != nil {
 				stopWatch()
 			}
@@ -185,10 +184,12 @@ func (a *app) checkUpdates() {
 			if stopMax != nil {
 				stopMax()
 			}
-			a.updateChecking.Set(false)
+			state := a.updateCheck.Get()
+			state.finish()
+			a.updateCheck.Set(state)
 		}
 		finishAfterMin := func() {
-			if finished {
+			if run.finished {
 				return
 			}
 			if remaining := updateCheckMinFeedback - a.cx.Now().Sub(started); remaining > 0 {
@@ -203,10 +204,12 @@ func (a *app) checkUpdates() {
 		if watchAnswer {
 			stopWatch = a.cx.Effect(func() {
 				cur := updater.Status(a.cx)
-				if answered || finished || !updateCheckAnswered(base, cur) {
+				if run.finished || run.answered || !updateCheckAnswered(base, cur) {
 					return
 				}
-				answered = true
+				if !run.answer() {
+					return
+				}
 				a.cx.Post(finishAfterMin)
 			})
 			stopMax = a.cx.AfterFunc(updateCheckTimeout, finish)
