@@ -53,6 +53,8 @@ func New() *core.Theme {
 		p.SetColor("src-youtube", core.RGB(0xFF0033))
 		p.SetColor("star", core.RGB(0xE3A008))
 	}
+	t.Light.SetColor("accent-deep", core.RGB(0x0B5FD0))
+	t.Dark.SetColor("accent-deep", core.RGB(0x0B6FD6))
 	return t
 }
 
@@ -70,6 +72,36 @@ func SourceColor(cx *core.Scope, s model.Source) core.Color {
 func StarColor(cx *core.Scope) core.Color {
 	p := cx.Palette()
 	if c, ok := p.Color("star"); ok {
+		return c
+	}
+	return p.Accent
+}
+
+func SourceTint(cx *core.Scope, s model.Source) core.Color {
+	return SourceColor(cx, s).Faded(0.14).Over(cx.Palette().Background)
+}
+
+func ActionGradient(cx *core.Scope) []core.Gradient {
+	p := cx.Palette()
+	return []core.Gradient{core.LinearGradient(180, p.AccentText.Faded(0.18).Over(p.Accent), p.Accent)}
+}
+
+func ActionHoverGradient(cx *core.Scope) []core.Gradient {
+	p := cx.Palette()
+	return []core.Gradient{core.LinearGradient(180, p.AccentText.Faded(0.24).Over(p.AccentHover), p.AccentHover)}
+}
+
+func ActionShadows(cx *core.Scope) []core.BoxShadow {
+	p := cx.Palette()
+	return []core.BoxShadow{
+		{Offset: core.Point{Y: 1}, Blur: 2, Color: p.Accent.Faded(0.30)},
+		{Inset: true, Offset: core.Point{Y: 1}, Color: p.AccentText.Faded(0.24)},
+	}
+}
+
+func ActionBorder(cx *core.Scope) core.Color {
+	p := cx.Palette()
+	if c, ok := p.Color("accent-deep"); ok {
 		return c
 	}
 	return p.Accent

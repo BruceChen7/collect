@@ -251,7 +251,7 @@ func TestDeleteTelegramWithoutLoginOnlyOffersLocal(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	waitText(t, app, "TG 未登录删除条目")
 	app.Press("id:deleteItem")
 	waitText(t, app, "删除条目")

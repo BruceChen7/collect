@@ -259,7 +259,7 @@ func TestSettingsUpdatePaneCheckAndAuto(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterSelf, AutomaticChecks: true}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "update")
 	waitText(t, app, "当前版本")
 	waitText(t, app, "尚未检查更新")
@@ -282,7 +282,7 @@ func TestSettingsUpdatePaneCheckDebouncesRepeatedPresses(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterSelf, AutomaticChecks: true}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "update")
 	waitText(t, app, "尚未检查更新")
 
@@ -319,7 +319,7 @@ func TestSettingsUpdatePaneAvailableState(t *testing.T) {
 			LastCheck: time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
 		}),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSettingsPane(t, app, "update")
 	waitText(t, app, "发现新版本 v0.2.0")
 	waitText(t, app, "下载并安装")
@@ -348,7 +348,7 @@ func TestSettingsUpdatePaneUnavailableCapability(t *testing.T) {
 				nsgotest.Idiom(core.IdiomDesktop),
 				nsgotest.UpdaterState(tc.state),
 			)
-			waitText(t, app, "统一收藏箱")
+			waitText(t, app, "COLLECT")
 			openSettingsPane(t, app, "update")
 			waitText(t, app, tc.title)
 			if app.Exists("id:checkUpdates") {

@@ -42,6 +42,7 @@ func (a *app) sidebarProps() sidebarui.Props {
 		BusyTelegram:     func() bool { return a.busyTelegram.Get() },
 		BusyYouTube:      func() bool { return a.ytView.Get().Busy },
 		TelegramLoggedIn: a.telegramLoggedIn,
+		SourceUpdatedAt:  func(s model.Source) time.Time { return latestSourceSyncedAt(a.items.Get(), s) },
 		OnSyncRaindrop:   a.syncRaindrop,
 		OnSyncRSS:        func() { a.syncRSS(false) },
 		OnSyncTelegram:   a.syncTelegram,
@@ -224,4 +225,14 @@ func (a *app) settingsDialogProps() settingsui.Props {
 			OnAutoChecks: a.setAutoUpdateChecks,
 		},
 	}
+}
+
+func latestSourceSyncedAt(items []model.Item, source model.Source) time.Time {
+	var latest time.Time
+	for _, it := range items {
+		if it.Source == source && it.SyncedAt.After(latest) {
+			latest = it.SyncedAt
+		}
+	}
+	return latest
 }

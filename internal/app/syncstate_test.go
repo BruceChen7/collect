@@ -154,7 +154,7 @@ func TestSyncSettingsConfigureCopyAndClear(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSyncPane(t, app)
 	waitText(t, app, "未配置")
 	if app.Enabled("id:syncNow") {
@@ -232,7 +232,7 @@ func TestSyncManualPullsRemoteStateAndPushesLocalOps(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSyncPane(t, app)
 	app.Type("id:syncWorkerURL", srv.URL)
 	app.Type("id:syncKey", key)
@@ -340,8 +340,8 @@ func TestSyncAutoOnLaunchPullsRemoteState(t *testing.T) {
 		nsgotest.Idiom(core.IdiomDesktop),
 		nsgotest.Secrets(map[string]string{"sync_key": key}),
 	)
-	waitText(t, app, "统一收藏箱")
-	waitText(t, app, "星标 · 4")
+	waitText(t, app, "COLLECT")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:starCount") && app.Find("id:starCount").Text == "4" })
 }
 
 func TestSyncErrorsUnauthorizedAndKeyMismatch(t *testing.T) {
@@ -357,7 +357,7 @@ func TestSyncErrorsUnauthorizedAndKeyMismatch(t *testing.T) {
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
-	waitText(t, app, "统一收藏箱")
+	waitText(t, app, "COLLECT")
 	openSyncPane(t, app)
 	app.Type("id:syncWorkerURL", srv.URL)
 	app.Type("id:syncKey", key)
