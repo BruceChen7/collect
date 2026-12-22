@@ -1,6 +1,6 @@
 # Collect 多端同步 Worker（Cloudflare 免费额度）
 
-Collect 的多端同步只同步**本地状态**（星标 / 已读 / 删除墓碑），数据在 App 端用同步密钥加密后上传；Worker + D1 只保存密文批次与递增 id，看不到 item key 或状态明文。
+Collect 的多端同步只同步**本地状态**（星标 / 已读 / 删除墓碑）与 **RSS 订阅列表**，数据在 App 端用同步密钥加密后上传；Worker + D1 只保存密文批次与递增 id，看不到 item key、订阅 URL 或状态明文。
 
 ## 免费额度
 

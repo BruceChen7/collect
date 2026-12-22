@@ -197,6 +197,7 @@ func Root(cx *core.Scope) core.Node {
 			}
 		}
 	}
+	a.st.SeedSyncFeeds(feedSyncSeeds(a.cfg.Feeds))
 	a.rssURLDraft = core.NewSignal(cx, "")
 	a.rssTitleDraft = core.NewSignal(cx, "")
 	a.settingsOpen = core.NewSignal(cx, false)

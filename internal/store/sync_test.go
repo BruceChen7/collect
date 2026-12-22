@@ -226,3 +226,88 @@ func TestSyncMetaMethods(t *testing.T) {
 		t.Fatalf("sync file missing: %v", err)
 	}
 }
+
+func TestStoreFeedSyncSeedRecordApplyAndPersist(t *testing.T) {
+	st, path := openTempStore(t)
+	if !st.SeedSyncFeeds(map[string]string{"https://b": "", "https://a": " A "}) {
+		t.Fatal("first seed should run")
+	}
+	if st.SeedSyncFeeds(map[string]string{"https://c": "C"}) {
+		t.Fatal("second seed should be skipped")
+	}
+	states := st.SyncFeedStates()
+	if !states["https://a"].Subscribed || states["https://a"].Title != "A" {
+		t.Fatalf("state a = %+v", states["https://a"])
+	}
+	if !states["https://b"].Subscribed || states["https://b"].Title != "" {
+		t.Fatalf("state b = %+v", states["https://b"])
+	}
+	pending := st.SyncPendingFeeds()
+	if len(pending) != 2 || pending[0].URL != "https://a" || pending[1].URL != "https://b" {
+		t.Fatalf("seeded pending = %+v", pending)
+	}
+	if st.SyncPendingCount() != 2 {
+		t.Fatalf("pending count = %d", st.SyncPendingCount())
+	}
+	if err := st.AckSyncPendingFeeds(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.SyncPendingFeeds(); len(got) != 1 || got[0].URL != "https://b" || st.SyncPendingCount() != 1 {
+		t.Fatalf("after ack pending = %+v count=%d", got, st.SyncPendingCount())
+	}
+
+	st.RecordFeedSubscribe("https://c", "C")
+	st.RecordFeedUnsubscribe("https://a")
+	states = st.SyncFeedStates()
+	if !states["https://c"].Subscribed || states["https://c"].Title != "C" {
+		t.Fatalf("state c = %+v", states["https://c"])
+	}
+	if states["https://a"].Subscribed {
+		t.Fatalf("state a should be unsubscribed: %+v", states["https://a"])
+	}
+	if got := st.SyncPendingFeeds(); len(got) != 3 {
+		t.Fatalf("pending after local ops = %+v", got)
+	}
+
+	future := time.Now().Add(time.Hour).UnixMilli()
+	if !st.ApplyRemoteFeedOps([]syncstate.FeedOp{
+		{URL: "https://d", Title: "D", Kind: syncstate.FeedSubscribe, At: future},
+		{URL: "https://b", Kind: syncstate.FeedUnsubscribe, At: future},
+	}) {
+		t.Fatal("remote ops should change state")
+	}
+	states = st.SyncFeedStates()
+	if !states["https://d"].Subscribed || states["https://d"].Title != "D" {
+		t.Fatalf("state d = %+v", states["https://d"])
+	}
+	if states["https://b"].Subscribed {
+		t.Fatalf("state b should be unsubscribed: %+v", states["https://b"])
+	}
+	if st.ApplyRemoteFeedOps([]syncstate.FeedOp{{URL: "https://d", Title: "Old", Kind: syncstate.FeedSubscribe, At: 1}}) {
+		t.Fatal("older remote op should be ignored")
+	}
+	if got := st.SyncPendingFeeds(); len(got) != 3 {
+		t.Fatalf("remote ops must not enqueue pending: %+v", got)
+	}
+
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reopened.SyncFeedStates()
+	if got["https://d"] != states["https://d"] || got["https://a"] != states["https://a"] {
+		t.Fatalf("reopened feed states = %+v, want %+v", got, states)
+	}
+	if len(reopened.SyncPendingFeeds()) != 3 {
+		t.Fatalf("reopened pending feeds = %+v", reopened.SyncPendingFeeds())
+	}
+	if reopened.SeedSyncFeeds(map[string]string{"https://e": "E"}) {
+		t.Fatal("seed flag should persist")
+	}
+	if err := reopened.AckSyncPendingFeeds(99); err != nil || len(reopened.SyncPendingFeeds()) != 0 || reopened.SyncPendingCount() != 0 {
+		t.Fatalf("ack all failed: err=%v pending=%+v", err, reopened.SyncPendingFeeds())
+	}
+}

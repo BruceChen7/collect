@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const syncDesc = "多端只同步星标、已读与删除状态；不同步正文、设置与来源凭据。"
+const syncDesc = "多端只同步星标、已读、删除状态与 RSS 订阅列表；不同步正文、设置与来源凭据。"
 
 func syncRailStatus(pg page) string {
 	return pg.p.Sync.View().RailStatus
