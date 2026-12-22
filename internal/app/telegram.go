@@ -124,7 +124,7 @@ func reconcileCachedTelegramThumbs(st *store.Store, mediaDir string) {
 }
 
 func (a *app) telegramSessionKey(create bool) ([]byte, error) {
-	v, ok, err := a.cx.Secrets().Get(secretTelegramSessionKey)
+	v, ok, err := a.secrets.Get(secretTelegramSessionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func (a *app) telegramSessionKey(create bool) ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := a.cx.Secrets().Set(secretTelegramSessionKey, base64.StdEncoding.EncodeToString(key)); err != nil {
+	if err := a.secrets.Set(secretTelegramSessionKey, base64.StdEncoding.EncodeToString(key)); err != nil {
 		return nil, err
 	}
 	return key, nil
@@ -160,7 +160,7 @@ func (a *app) telegramStorageAt(sessionPath string, createKey bool) (*telegramsr
 }
 
 func (a *app) telegramHash() (string, error) {
-	hash, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash)
+	hash, ok, err := a.secrets.Get(secretTelegramAPIHash)
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +172,7 @@ func (a *app) telegramHash() (string, error) {
 
 func (a *app) telegramStateNow(apiID int, sessionPath string) (saved, creds bool) {
 	if telegramsrc.TelegramSessionFileExists(sessionPath) {
-		if v, ok, err := a.cx.Secrets().Get(secretTelegramSessionKey); err == nil && ok {
+		if v, ok, err := a.secrets.Get(secretTelegramSessionKey); err == nil && ok {
 			if decoded, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); derr == nil && len(decoded) == 32 {
 				if storage, serr := telegramsrc.NewEncryptedSessionStorage(sessionPath, decoded); serr == nil {
 					if _, lerr := storage.LoadSession(context.Background()); lerr == nil {
@@ -183,7 +183,7 @@ func (a *app) telegramStateNow(apiID int, sessionPath string) (saved, creds bool
 		}
 	}
 	if apiID > 0 {
-		if v, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash); err == nil && ok && strings.TrimSpace(v) != "" {
+		if v, ok, err := a.secrets.Get(secretTelegramAPIHash); err == nil && ok && strings.TrimSpace(v) != "" {
 			creds = true
 		}
 	}
@@ -1093,7 +1093,7 @@ func (a *app) runTelegramLogout(ctx context.Context, apiID int, sessionPath stri
 			})
 			return
 		}
-		if delErr := a.cx.Secrets().Delete(secretTelegramSessionKey); delErr != nil {
+		if delErr := a.secrets.Delete(secretTelegramSessionKey); delErr != nil {
 			msg := fmt.Sprintf("删除本地 Telegram 会话密钥失败：%v。", delErr)
 			cx.Post(func() {
 				a.setTelegramFeedback(msg)
@@ -1129,7 +1129,7 @@ func (a *app) saveTelegramCreds() {
 	cx := a.cx
 	go func() {
 		if hash != "" {
-			if err := cx.Secrets().Set(secretTelegramAPIHash, hash); err != nil {
+			if err := a.secrets.Set(secretTelegramAPIHash, hash); err != nil {
 				cx.Post(func() { a.setTelegramFeedback("Telegram api_hash 保存失败：" + err.Error()) })
 				return
 			}
@@ -1585,7 +1585,7 @@ func (a *app) downloadTelegramOriginal(ctx context.Context, apiID int, externalI
 	if err != nil || msgID <= 0 {
 		return "", errors.New("telegram message id invalid")
 	}
-	hash, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash)
+	hash, ok, err := a.secrets.Get(secretTelegramAPIHash)
 	if err != nil {
 		return "", err
 	}
@@ -1622,7 +1622,7 @@ func (a *app) downloadTelegramThumbnail(ctx context.Context, apiID int, it model
 	if err != nil {
 		return "", err
 	}
-	hash, ok, err := a.cx.Secrets().Get(secretTelegramAPIHash)
+	hash, ok, err := a.secrets.Get(secretTelegramAPIHash)
 	if err != nil {
 		return "", err
 	}

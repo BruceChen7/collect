@@ -31,8 +31,9 @@ import (
 // the store file is the source of truth across launches. Workers never
 // touch signals directly: they finish with cx.Post.
 type app struct {
-	cx *core.Scope
-	st *store.Store
+	cx      *core.Scope
+	secrets secretStore
+	st      *store.Store
 
 	cfg settings
 
@@ -148,6 +149,7 @@ func Root(cx *core.Scope) core.Node {
 	reconcileCachedTelegramThumbs(st, filepath.Join(cx.DataDir(), "media"))
 
 	cfg, loadErr := loadSettings(filepath.Join(cx.DataDir(), "settings.json"))
+	secrets := chooseSecretStore(cx)
 	needsFeedSeed := !cfg.FeedsSeeded
 	if needsFeedSeed {
 		cfg.Feeds = make([]feedSettings, 0, len(defaultFeeds))
@@ -159,6 +161,7 @@ func Root(cx *core.Scope) core.Node {
 
 	a := &app{
 		cx:              cx,
+		secrets:         secrets,
 		st:              st,
 		cfg:             cfg,
 		items:           core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),

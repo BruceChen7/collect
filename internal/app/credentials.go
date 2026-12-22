@@ -26,7 +26,7 @@ const (
 )
 
 func (a *app) secretExists() (bool, error) {
-	_, ok, err := a.cx.Secrets().Get(secretRaindropToken)
+	_, ok, err := a.secrets.Get(secretRaindropToken)
 	return ok, err
 }
 
@@ -52,7 +52,7 @@ func (a *app) resolveRaindropToken() (string, error) {
 	if strings.TrimSpace(env) != "" {
 		return pickToken(env, ""), nil
 	}
-	v, ok, err := a.cx.Secrets().Get(secretRaindropToken)
+	v, ok, err := a.secrets.Get(secretRaindropToken)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +85,7 @@ func (a *app) saveRaindropToken(value string) {
 	}
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Set(secretRaindropToken, value)
+		err := a.secrets.Set(secretRaindropToken, value)
 		state, saved, _ := a.tokenStateNow()
 		cx.Post(func() {
 			a.tokenSeq++
@@ -108,7 +108,7 @@ func (a *app) saveRaindropToken(value string) {
 func (a *app) clearRaindropToken() {
 	cx := a.cx
 	go func() {
-		err := cx.Secrets().Delete(secretRaindropToken)
+		err := a.secrets.Delete(secretRaindropToken)
 		state, saved, _ := a.tokenStateNow()
 		cx.Post(func() {
 			a.tokenSeq++
