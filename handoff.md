@@ -13,7 +13,7 @@
 - 三端已验证（2026-12-16）：`mise exec -- nsgo check` 通过；`nsgo test` 87/87 通过；`-target macos` 真窗口截图与 `-target android` 模拟器截图均产出并已目检（`.nsgo/test/screenshots/`，该目录被 gitignore，不入库）；
 - Android APK 可构建：`dist/releases/collect-0.1.0-android-arm64.apk`（8.3 MB，`dist/` 不入库，本地可重建）；
 - 已实现：统一 Item 模型 + JSON 文件存储（合并保留本地状态）；媒体内联预览（Raindrop cover / Telegram 缩略图自动下载）；Raindrop 官方 REST 同步（Test token 存设置页系统钥匙串，环境变量 `RAINDROP_TOKEN` 优先覆盖）；RSS 本地轮询（无后端，订阅列表首次启动从 `app.go:defaultFeeds` 播种进 `settings.json` 后在设置页管理，ETag/Last-Modified 校验器按 URL 持久化，打开 App 自动轮询一次、可设定时轮询；仅提供摘要的条目后台抽全文并保留已抽正文）；Telegram 直连补齐（gotd 登录，打开自动补一次、同步增量补齐，导出文件导入保留兜底）；三栏桌面 + 移动两页界面、筛选/搜索/星标/删除/J-K-S 键盘；
-- 工程：`Makefile`（`make fmt` 全仓 gofmt、`make package` 双端打包到 `dist/`）；mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.6.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
+- 工程：`Makefile`（`make fmt` 全仓 gofmt、`make package` 双端打包到 `dist/`）；mise 锁定 Go 1.27.5 + `github:nsgo-dev/nsgo` 0.7.0（`mise.toml`）。本机 brew 的 Go 与 `~/.local/bin/nsgo` 是脚手架期临时装的，项目不依赖它们（`go tool nsgo` 等价可用）。
 
 ### 在线升级（已完成，2026-12-16）
 

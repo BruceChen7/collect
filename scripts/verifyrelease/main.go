@@ -81,7 +81,11 @@ func readPublicKey(path string) (ed25519.PublicKey, error) {
 		if strings.HasPrefix(trimmed, "key:") {
 			text := strings.TrimSpace(strings.TrimPrefix(trimmed, "key:"))
 			text = strings.Trim(text, `"'`)
-			return updatekey.DecodePublic(text)
+			pub, err := updatekey.ParsePublic(text)
+			if err != nil {
+				return nil, err
+			}
+			return pub.Ed25519(), nil
 		}
 	}
 	return nil, fmt.Errorf("%s: updates.key not found", path)

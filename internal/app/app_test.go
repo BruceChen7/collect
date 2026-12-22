@@ -3125,9 +3125,13 @@ func TestRSSStoredItemFullTextEnrichedOnLaunch(t *testing.T) {
 	)
 	waitText(t, app, "Ubiquiti Introduces UniFi Remote and Hardware KVM")
 	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.") &&
-			app.Exists("text:First full paragraph of the linked article with enough detail to render in the detail pane.") &&
-			app.Exists("text:Second full paragraph of the linked article with more detail than the feed stub.")
+		if !app.Exists("id:articleWebView") {
+			return false
+		}
+		html := app.Find("id:articleWebView").Web.Source.HTML
+		return strings.Contains(html, "<p>Remote access, reimagined. UniFi Remote brings screen sharing, remote desktop, and hardware KVM into one platform.</p>") &&
+			strings.Contains(html, "<p>First full paragraph of the linked article with enough detail to render in the detail pane.</p>") &&
+			strings.Contains(html, "<p>Second full paragraph of the linked article with more detail than the feed stub.</p>")
 	})
 	if dataDir == "" {
 		t.Fatal("Root wrapper did not capture DataDir")
@@ -3212,8 +3216,12 @@ func TestRSSSyncEnrichesNewItemAndPollKeepsFullText(t *testing.T) {
 	waitText(t, app, "RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。")
 	app.Press("text:HN Story")
 	app.WaitUntil(3*time.Second, func() bool {
-		return app.Exists("text:First extracted paragraph with enough linked article text to replace the feed stub.") &&
-			app.Exists("text:Second extracted paragraph.")
+		if !app.Exists("id:articleWebView") {
+			return false
+		}
+		html := app.Find("id:articleWebView").Web.Source.HTML
+		return strings.Contains(html, "<p>First extracted paragraph with enough linked article text to replace the feed stub.</p>") &&
+			strings.Contains(html, "<p>Second extracted paragraph.</p>")
 	})
 
 	feedVersion.Store(1)

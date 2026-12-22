@@ -77,13 +77,13 @@ func updateViewState(info core.AppInfo, st updater.State, auto, checking bool) s
 				v.RailStatus = "正在检查更新"
 			} else {
 				switch {
-				case st.Available != "":
-					available := displayUpdateVersion(st.Available)
+				case st.Available.Version != "":
+					available := displayUpdateVersion(st.Available.Version)
 					v.Available = available
 					v.StatusTitle = "发现新版本 " + available
 					v.StatusDetail = "升级只替换应用本体，不会改动本机收藏与设置。"
 					v.RailStatus = "有新版 " + available
-					v.Notes = strings.TrimSpace(st.Notes)
+					v.Notes = strings.TrimSpace(st.Available.Notes.Markdown)
 				case st.LastCheck.IsZero():
 					v.StatusTitle = "尚未检查更新"
 					v.RailStatus = updateAutoRail(auto)
@@ -141,8 +141,8 @@ const (
 
 func updateCheckAnswered(before, after updater.State) bool {
 	return !before.LastCheck.Equal(after.LastCheck) ||
-		before.Available != after.Available ||
-		before.Notes != after.Notes ||
+		before.Available.Version != after.Available.Version ||
+		before.Available.Notes.Markdown != after.Available.Notes.Markdown ||
 		before.Phase != after.Phase
 }
 
