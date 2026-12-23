@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -109,11 +110,7 @@ func saveSyncFile(path string, state syncData) error {
 	if path == "" {
 		return nil
 	}
-	data, err := encodeJSON(state)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(syncPath(path), data)
+	return writeJSONAtomic(syncPath(path), func(w io.Writer) error { return encodeJSONValue(w, state) })
 }
 
 func (s *Store) SyncDeviceID() (string, error) {
@@ -291,12 +288,14 @@ func (s *Store) ApplyRemoteOps(ops []syncstate.Op) bool {
 }
 
 func (s *Store) removeItemLocked(pos int) {
+	key := s.items[pos].Key()
 	copy(s.items[pos:], s.items[pos+1:])
 	s.items = s.items[:len(s.items)-1]
 	s.index = make(map[string]int, len(s.items))
 	for i, it := range s.items {
 		s.index[it.Key()] = i
 	}
+	s.removeContentFile(key)
 }
 
 func (s *Store) SeedSyncFeeds(feeds map[string]string) bool {

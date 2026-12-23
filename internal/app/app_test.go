@@ -4406,3 +4406,46 @@ func TestListFirstEntranceStaggersRows(t *testing.T) {
 		t.Fatalf("after entrance first=%+v second=%+v", first, second)
 	}
 }
+
+func TestOffloadedContentRendersInDetail(t *testing.T) {
+	var dataDir string
+	body := strings.Repeat("长正文段落。", 300)
+	extractedHTML := "<p>" + body + "</p>"
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceRSS, ExternalID: "offload-1", Kind: model.KindArticle,
+				Title: "Offloaded Story", Body: body, ExtractedHTML: extractedHTML,
+				FullText: true, HTMLChecked: true, FullTextChecked: true,
+				URL: "https://example.com/offload", FeedURL: "https://example.com/feed.xml", Unread: true,
+				SavedAt: time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC),
+			}})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, HasWebView: true}),
+	)
+	waitText(t, app, "Offloaded Story")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:articleWebView") })
+	web := app.Find("id:articleWebView").Web
+	if !strings.Contains(web.Source.HTML, "长正文段落。长正文段落。") {
+		t.Fatalf("webview missing offloaded content: %d chars", len(web.Source.HTML))
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "items.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "<p>") || len(raw) >= len(body) {
+		t.Fatalf("items.json kept offloaded content inline: %d bytes", len(raw))
+	}
+}

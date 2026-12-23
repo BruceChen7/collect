@@ -246,12 +246,12 @@ func Root(cx *core.Scope) core.Node {
 		key := a.selection.Get().key
 		for _, it := range a.items.Get() {
 			if it.Key() == key {
-				cp := it
+				cp := a.st.WithContent(it)
 				return &cp
 			}
 		}
 		if vis := a.filtered.Get(); len(vis) > 0 {
-			cp := vis[0]
+			cp := a.st.WithContent(vis[0])
 			return &cp
 		}
 		return nil
