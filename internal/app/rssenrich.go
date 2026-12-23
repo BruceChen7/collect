@@ -33,7 +33,7 @@ func (a *app) startRSSEnrichment() {
 			return
 		}
 		a.rssEnrich.claim(it.Key())
-		pending = append(pending, it)
+		pending = append(pending, a.st.WithContent(it))
 	}
 	for _, it := range items {
 		if it.Key() == selectedKey {

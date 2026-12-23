@@ -1,8 +1,11 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -210,6 +213,165 @@ func TestOpenRoundTrip(t *testing.T) {
 	}
 	if len(s2.Items()) != 1 {
 		t.Fatalf("round trip lost items: %d", len(s2.Items()))
+	}
+}
+
+func TestOpenEmptyOrInvalidItemsFile(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(empty)
+	if err != nil {
+		t.Fatalf("empty file: %v", err)
+	}
+	if got := len(s.Items()); got != 0 {
+		t.Fatalf("empty file items = %d, want 0", got)
+	}
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"not":"array"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(bad); err == nil {
+		t.Fatal("object items file should fail to open")
+	}
+}
+
+func TestLargeContentOffloadsToSideFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("正文段落", 600)
+	extractedHTML := "<p>" + body + "</p>"
+	contentHTML := "<div>" + body + "</div>"
+	it := sample("big", time.Unix(100, 0))
+	it.Body = body
+	it.ContentHTML = contentHTML
+	it.ExtractedHTML = extractedHTML
+	it.FullText = true
+	it.HTMLChecked = true
+	it.FullTextChecked = true
+	s.Upsert([]model.Item{it})
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "<p>") || len(raw) >= len(body) {
+		t.Fatalf("items.json kept large content inline: %d bytes", len(raw))
+	}
+	got := s.Items()[0]
+	if len(got.Body) > inlineContentLimit || got.ContentHTML != "" || got.ExtractedHTML != "" {
+		t.Fatalf("metadata kept content: body=%d html=%d/%d", len(got.Body), len(got.ContentHTML), len(got.ExtractedHTML))
+	}
+	c, ok := s.Content("rss:big")
+	if !ok || c.Body != body || c.ContentHTML != contentHTML || c.ExtractedHTML != extractedHTML {
+		t.Fatalf("Content = ok=%v body=%d html=%d/%d", ok, len(c.Body), len(c.ContentHTML), len(c.ExtractedHTML))
+	}
+	if full := s.WithContent(got); full.Body != body || full.ExtractedHTML != extractedHTML {
+		t.Fatal("WithContent did not fill full content")
+	}
+
+	summary := sample("big", time.Unix(100, 0))
+	summary.Title = "Updated"
+	summary.Body = "feed summary"
+	s.Upsert([]model.Item{summary})
+	got = s.Items()[0]
+	if got.Title != "Updated" || !got.FullText || len(got.Body) > inlineContentLimit {
+		t.Fatalf("summary refresh = title=%q fullText=%v bodyLen=%d", got.Title, got.FullText, len(got.Body))
+	}
+	c, _ = s.Content("rss:big")
+	if c.Body != body || c.ContentHTML != contentHTML || c.ExtractedHTML != extractedHTML {
+		t.Fatal("summary refresh lost offloaded content")
+	}
+
+	nextBody := strings.Repeat("新的正文", 800)
+	nextHTML := "<p>" + nextBody + "</p>"
+	if !s.SetExtractedText("rss:big", it.URL, nextBody, nextHTML, true, true, true) {
+		t.Fatal("SetExtractedText did not update offloaded item")
+	}
+	c, _ = s.Content("rss:big")
+	if c.Body != nextBody || c.ExtractedHTML != nextHTML || c.ContentHTML != contentHTML {
+		t.Fatal("SetExtractedText lost updated or preserved content")
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok = reopened.Content("rss:big")
+	if !ok || c.Body != nextBody || c.ExtractedHTML != nextHTML {
+		t.Fatal("reopened store lost offloaded content")
+	}
+	if _, ok := reopened.DeleteItem("rss:big"); !ok {
+		t.Fatal("DeleteItem failed")
+	}
+	if _, ok := reopened.Content("rss:big"); ok {
+		t.Fatal("content file survived delete")
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenMigratesLegacyInlineContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	body := strings.Repeat("legacy body ", 200)
+	extractedHTML := "<p>" + strings.Repeat("legacy html ", 200) + "</p>"
+	it := sample("legacy", time.Unix(200, 0))
+	it.Body = body
+	it.ExtractedHTML = extractedHTML
+	it.FullText = true
+	it.HTMLChecked = true
+	it.FullTextChecked = true
+	raw, err := json.Marshal([]model.Item{it})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.Items()[0]
+	if len(got.Body) > inlineContentLimit || got.ExtractedHTML != "" {
+		t.Fatalf("legacy content stayed inline: body=%d html=%d", len(got.Body), len(got.ExtractedHTML))
+	}
+	c, ok := s.Content("rss:legacy")
+	if !ok || c.Body != body || c.ExtractedHTML != extractedHTML {
+		t.Fatal("migration lost content")
+	}
+	migrated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(migrated), "legacy html legacy html") || len(migrated) >= len(raw) {
+		t.Fatalf("items.json not rewritten without inline content: %d >= %d", len(migrated), len(raw))
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok = reopened.Content("rss:legacy")
+	if !ok || c.Body != body || c.ExtractedHTML != extractedHTML {
+		t.Fatal("reopened migrated store lost content")
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -5,9 +5,12 @@
 package store
 
 import (
-	"bytes"
+	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,12 +26,13 @@ import (
 // Store is a goroutine-safe item collection backed by one JSON file.
 // A nil path keeps everything in memory (tests, previews).
 type Store struct {
-	mu        sync.Mutex
-	path      string
-	items     []model.Item
-	index     map[string]int // Key -> position in items
-	deleted   map[string]bool
-	syncState syncData
+	mu         sync.Mutex
+	path       string
+	contentDir string
+	items      []model.Item
+	index      map[string]int // Key -> position in items
+	deleted    map[string]bool
+	syncState  syncData
 
 	seq          uint64
 	savedSeq     uint64
@@ -48,6 +52,17 @@ const (
 	storeSaveMax   = time.Second
 )
 
+const (
+	inlineContentLimit = 1024
+)
+
+// Content is an item's full body and HTML, offloaded to per-item files when large.
+type Content struct {
+	Body          string `json:"body,omitempty"`
+	ContentHTML   string `json:"content_html,omitempty"`
+	ExtractedHTML string `json:"extracted_html,omitempty"`
+}
+
 type dirtyKind uint8
 
 const (
@@ -64,38 +79,23 @@ func Open(path string) (*Store, error) {
 	}
 	s.wake = make(chan struct{}, 1)
 	s.done = make(chan struct{})
+	s.contentDir = filepath.Join(filepath.Dir(path), "content")
 	s.cond = sync.NewCond(&s.mu)
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	migrated, err := s.loadItems(path)
+	if err != nil {
 		return nil, err
-	}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &s.items); err != nil {
-			return nil, err
-		}
 	}
 	for i, it := range s.items {
 		s.index[it.Key()] = i
 	}
-	deletedData, err := os.ReadFile(deletedPath(path))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if migrated {
+		_ = saveItemsFile(path, s.items)
+	}
+	if err := decodeJSONFile(deletedPath(path), &s.deleted); err != nil {
 		return nil, err
 	}
-	if len(deletedData) > 0 {
-		if err := json.Unmarshal(deletedData, &s.deleted); err != nil {
-			return nil, err
-		}
-	}
-	if path != "" {
-		syncData, err := os.ReadFile(syncPath(path))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		if len(syncData) > 0 {
-			if err := json.Unmarshal(syncData, &s.syncState); err != nil {
-				return nil, err
-			}
-		}
+	if err := decodeJSONFile(syncPath(path), &s.syncState); err != nil {
+		return nil, err
 	}
 	if s.syncState.States == nil {
 		s.syncState.States = map[string]syncstate.ItemState{}
@@ -128,27 +128,27 @@ func (s *Store) Upsert(incoming []model.Item) int {
 	}
 	added := 0
 	for _, it := range incoming {
-		if s.deleted[it.Key()] {
+		key := it.Key()
+		if s.deleted[key] {
 			continue
 		}
-		st, hasState := s.syncState.States[it.Key()]
-		if pos, ok := s.index[it.Key()]; ok {
+		st, hasState := s.syncState.States[key]
+		if pos, ok := s.index[key]; ok {
 			old := s.items[pos]
 			if hasState {
 				it.Starred, it.Unread = st.Starred, !st.Read
 			} else {
 				it.Starred, it.Unread = old.Starred, old.Unread
 			}
+			keepOldContent := false
 			if strings.TrimSpace(old.URL) == strings.TrimSpace(it.URL) {
 				if !it.FullText {
 					if old.FullText {
+						keepOldContent = true
 						it.Body = old.Body
+						it.ContentHTML = old.ContentHTML
+						it.ExtractedHTML = old.ExtractedHTML
 						it.FullText = true
-						if old.ExtractedHTML != "" {
-							it.ExtractedHTML = old.ExtractedHTML
-						} else if old.ContentHTML != "" {
-							it.ContentHTML = old.ContentHTML
-						}
 					}
 					if old.FullTextChecked {
 						it.FullTextChecked = true
@@ -176,14 +176,18 @@ func (s *Store) Upsert(incoming []model.Item) int {
 					it.Media = media
 				}
 			}
-			s.items[pos] = it
+			if keepOldContent {
+				s.items[pos] = it
+				continue
+			}
+			s.items[pos] = s.storeContentLocked(key, it, Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML})
 			continue
 		}
 		if hasState {
 			it.Starred, it.Unread = st.Starred, !st.Read
 		}
-		s.index[it.Key()] = len(s.items)
-		s.items = append(s.items, it)
+		s.items = append(s.items, s.storeContentLocked(key, it, Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}))
+		s.index[key] = len(s.items) - 1
 		added++
 	}
 	s.markDirtyLocked(dirtyItems)
@@ -226,6 +230,7 @@ func (s *Store) DeleteItem(key string) (model.Item, bool) {
 	for i, it := range s.items {
 		s.index[it.Key()] = i
 	}
+	s.removeContentFile(key)
 	if s.deleted == nil {
 		s.deleted = map[string]bool{}
 	}
@@ -244,27 +249,30 @@ func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullTe
 	if !ok || strings.TrimSpace(s.items[pos].URL) != strings.TrimSpace(rawURL) {
 		return false
 	}
-	it := &s.items[pos]
+	it := s.items[pos]
+	cur := s.currentContentLocked(key, it)
 	if it.FullText && !fullText {
-		body = it.Body
+		body = cur.Body
 		fullText = true
 		fullTextChecked = fullTextChecked || it.FullTextChecked
-		if it.ExtractedHTML != "" {
-			extractedHTML = it.ExtractedHTML
+		if cur.ExtractedHTML != "" {
+			extractedHTML = cur.ExtractedHTML
 		}
 	}
 	if extractedHTML == "" && !fullText {
-		extractedHTML = it.ExtractedHTML
+		extractedHTML = cur.ExtractedHTML
 	}
 	htmlChecked = htmlChecked || it.HTMLChecked
-	if it.Body == body && it.ExtractedHTML == extractedHTML && it.FullText == fullText && it.FullTextChecked == fullTextChecked && it.HTMLChecked == htmlChecked {
+	if cur.Body == body && cur.ExtractedHTML == extractedHTML && it.FullText == fullText && it.FullTextChecked == fullTextChecked && it.HTMLChecked == htmlChecked {
 		return false
 	}
-	it.Body = body
-	it.ExtractedHTML = extractedHTML
+	if cur.Body != body || cur.ExtractedHTML != extractedHTML {
+		it = s.storeContentLocked(key, it, Content{Body: body, ContentHTML: cur.ContentHTML, ExtractedHTML: extractedHTML})
+	}
 	it.FullText = fullText
 	it.FullTextChecked = fullTextChecked
 	it.HTMLChecked = htmlChecked
+	s.items[pos] = it
 	s.markDirtyLocked(dirtyItems)
 	return true
 }
@@ -295,6 +303,7 @@ func (s *Store) DeleteRSSFeed(feedURL string, containers ...string) int {
 	removed := 0
 	for _, it := range s.items {
 		if !it.Starred && rssItemBelongsToFeed(it, feedURL, aliases) {
+			s.removeContentFile(it.Key())
 			removed++
 			continue
 		}
@@ -401,6 +410,7 @@ func (s *Store) ReconcileRSSFeeds(feeds map[string][]string) (removed, linked in
 				kept = append(kept, it)
 				continue
 			}
+			s.removeContentFile(it.Key())
 			removed++
 			continue
 		}
@@ -411,6 +421,7 @@ func (s *Store) ReconcileRSSFeeds(feeds map[string][]string) (removed, linked in
 			continue
 		}
 		if !unresolved && !it.Starred {
+			s.removeContentFile(it.Key())
 			removed++
 			continue
 		}
@@ -491,15 +502,245 @@ func deletedPath(path string) string {
 	return path + ".deleted.json"
 }
 
-func writeFileAtomic(path string, data []byte) error {
+func (s *Store) loadItems(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	tok, err := dec.Token()
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if tok == nil {
+		return false, nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '[' {
+		return false, fmt.Errorf("items file: expected JSON array, got %v", tok)
+	}
+	migrated := false
+	for dec.More() {
+		var it model.Item
+		if err := dec.Decode(&it); err != nil {
+			return false, err
+		}
+		if s.offloadItem(&it) {
+			migrated = true
+		}
+		s.items = append(s.items, it)
+	}
+	if _, err := dec.Token(); err != nil {
+		return false, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return false, errors.New("items file: trailing data after JSON array")
+		}
+		return false, err
+	}
+	return migrated, nil
+}
+
+func splitContent(it model.Item) (model.Item, Content, bool) {
+	content := Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}
+	if len(it.Body)+len(it.ContentHTML)+len(it.ExtractedHTML) <= inlineContentLimit {
+		return it, content, false
+	}
+	meta := it
+	meta.Body = truncateUTF8(it.Body, inlineContentLimit)
+	meta.ContentHTML = ""
+	meta.ExtractedHTML = ""
+	return meta, content, true
+}
+
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > max {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
+}
+
+// offloadItem moves an item's large content to its content file and strips it
+// from it. It reports whether the item was offloaded.
+func (s *Store) offloadItem(it *model.Item) bool {
+	if s.contentDir == "" {
+		return false
+	}
+	meta, content, offloaded := splitContent(*it)
+	if !offloaded {
+		return false
+	}
+	if err := s.writeContentFile(it.Key(), content); err != nil {
+		return false
+	}
+	*it = meta
+	return true
+}
+
+func (s *Store) contentPath(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(s.contentDir, fmt.Sprintf("%x.json", sum))
+}
+
+func (s *Store) readContentFile(key string) (Content, bool) {
+	if s.contentDir == "" {
+		return Content{}, false
+	}
+	f, err := os.Open(s.contentPath(key))
+	if err != nil {
+		return Content{}, false
+	}
+	defer f.Close()
+	var c Content
+	if err := json.NewDecoder(f).Decode(&c); err != nil {
+		return Content{}, false
+	}
+	return c, true
+}
+
+func (s *Store) writeContentFile(key string, c Content) error {
+	return writeJSONAtomic(s.contentPath(key), func(w io.Writer) error { return encodeJSONValue(w, c) })
+}
+
+func (s *Store) removeContentFile(key string) {
+	if s.contentDir == "" {
+		return
+	}
+	_ = os.Remove(s.contentPath(key))
+}
+
+func (s *Store) currentContentLocked(key string, it model.Item) Content {
+	if c, ok := s.readContentFile(key); ok {
+		return c
+	}
+	return Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}
+}
+
+func (s *Store) storeContentLocked(key string, it model.Item, content Content) model.Item {
+	it.Body, it.ContentHTML, it.ExtractedHTML = content.Body, content.ContentHTML, content.ExtractedHTML
+	if s.contentDir == "" {
+		return it
+	}
+	meta, _, offloaded := splitContent(it)
+	if !offloaded {
+		s.removeContentFile(key)
+		return meta
+	}
+	if err := s.writeContentFile(key, content); err != nil {
+		return it
+	}
+	return meta
+}
+
+// Content returns the full body and HTML for key. Small items keep them inline;
+// large ones are read from their content file.
+func (s *Store) Content(key string) (Content, bool) {
+	s.mu.Lock()
+	pos, ok := s.index[key]
+	if !ok {
+		s.mu.Unlock()
+		return Content{}, false
+	}
+	it := s.items[pos]
+	s.mu.Unlock()
+	if c, ok := s.readContentFile(key); ok {
+		return c, true
+	}
+	return Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}, true
+}
+
+// WithContent returns it with its full Body and HTML fields filled from the store.
+func (s *Store) WithContent(it model.Item) model.Item {
+	if c, ok := s.Content(it.Key()); ok {
+		it.Body, it.ContentHTML, it.ExtractedHTML = c.Body, c.ContentHTML, c.ExtractedHTML
+	}
+	return it
+}
+
+func decodeJSONFile(path string, v any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(f).Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+func writeJSONAtomic(path string, write func(io.Writer) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	w := bufio.NewWriterSize(f, 256<<10)
+	if err := write(w); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func encodeJSONValue(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func writeItemsJSON(w io.Writer, items []model.Item) error {
+	if _, err := io.WriteString(w, "["); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for i := range items {
+		if i > 0 {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		if err := enc.Encode(&items[i]); err != nil {
+			return err
+		}
+	}
+	_, err := io.WriteString(w, "]\n")
+	return err
 }
 
 func (s *Store) markDirtyLocked(kind dirtyKind) {
@@ -681,30 +922,12 @@ func (s *Store) Close() error {
 	return err
 }
 
-func encodeJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
 func saveItemsFile(path string, items []model.Item) error {
-	data, err := encodeJSON(items)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, data)
+	return writeJSONAtomic(path, func(w io.Writer) error { return writeItemsJSON(w, items) })
 }
 
 func saveDeletedFile(path string, deleted map[string]bool) error {
-	data, err := encodeJSON(deleted)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(deletedPath(path), data)
+	return writeJSONAtomic(deletedPath(path), func(w io.Writer) error { return encodeJSONValue(w, deleted) })
 }
 
 func sortBySavedDesc(items []model.Item) {
