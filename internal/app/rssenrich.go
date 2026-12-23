@@ -22,20 +22,17 @@ var (
 )
 
 func (a *app) startRSSEnrichment() {
-	if a.rssEnrichBusy {
+	if a.rssEnrich.running() {
 		return
 	}
-	if a.rssEnrichTried == nil {
-		a.rssEnrichTried = map[string]bool{}
-	}
 	items := a.st.Items()
-	selectedKey := a.sel.Get()
+	selectedKey := a.selection.Get().key
 	var pending []model.Item
 	take := func(it model.Item) {
-		if len(pending) >= rssEnrichBatch || !rss.NeedsFullText(it) || a.rssEnrichTried[it.Key()] {
+		if len(pending) >= rssEnrichBatch || !rss.NeedsFullText(it) || a.rssEnrich.triedKey(it.Key()) {
 			return
 		}
-		a.rssEnrichTried[it.Key()] = true
+		a.rssEnrich.claim(it.Key())
 		pending = append(pending, it)
 	}
 	for _, it := range items {
@@ -53,7 +50,7 @@ func (a *app) startRSSEnrichment() {
 		return
 	}
 	extract := fetchRSSArticle
-	a.rssEnrichBusy = true
+	a.rssEnrich.begin()
 	a.runEnrichment(
 		pending,
 		rssEnrichWorkers,
@@ -76,7 +73,7 @@ func (a *app) startRSSEnrichment() {
 			return changed
 		},
 		func() {
-			a.rssEnrichBusy = false
+			a.rssEnrich.finish()
 			a.startRSSEnrichment()
 		},
 	)

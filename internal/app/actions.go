@@ -9,12 +9,15 @@ func (a *app) refresh() {
 	a.maybeDownloadSelectedThumb()
 }
 
+func (a *app) closeDetail() {
+	a.selection.Set(a.selection.Get().closeDetail())
+}
+
 func (a *app) selectKey(key string) {
 	if key == "" {
 		return
 	}
-	a.sel.Set(key)
-	a.detailOpen.Set(true)
+	a.selection.Set(a.selection.Get().selectKey(key))
 	a.st.MarkRead(key)
 	a.refresh()
 	a.startRSSEnrichment()
@@ -22,13 +25,12 @@ func (a *app) selectKey(key string) {
 
 func (a *app) reconcileSelection() {
 	if it := a.selected.Get(); it != nil {
-		if it.Key() != a.sel.Get() {
-			a.sel.Set(it.Key())
+		if it.Key() != a.selection.Get().key {
+			a.selection.Set(a.selection.Get().withKey(it.Key()))
 		}
 		return
 	}
-	a.sel.Set("")
-	a.detailOpen.Set(false)
+	a.selection.Set(selectionState{})
 }
 
 func (a *app) moveSelection(delta int) {
@@ -38,7 +40,7 @@ func (a *app) moveSelection(delta int) {
 	}
 	cur := -1
 	for i, it := range vis {
-		if it.Key() == a.sel.Get() {
+		if it.Key() == a.selection.Get().key {
 			cur = i
 			break
 		}
@@ -57,7 +59,7 @@ func (a *app) moveSelection(delta int) {
 }
 
 func (a *app) toggleStar() {
-	key := a.sel.Get()
+	key := a.selection.Get().key
 	if key == "" {
 		return
 	}

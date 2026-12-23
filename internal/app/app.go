@@ -38,13 +38,10 @@ type app struct {
 	cfg settings
 
 	items           *core.Signal[[]model.Item]
-	chip            *core.Signal[string] // unread | star | all
-	query           *core.Signal[string]
-	sel             *core.Signal[string] // selected item Key
-	detailOpen      *core.Signal[bool]   // compact layout: showing detail page
-	deleteOpen      *core.Signal[bool]
-	deleteCandidate *core.Signal[*model.Item]
-	editing         *core.Signal[bool] // search field focused (guards j/k/s)
+	chip            *core.Signal[chipFilter]
+	search          *core.Signal[searchState]
+	selection       *core.Signal[selectionState]
+	deleteDlg       *core.Signal[deleteDialogState]
 	status          *core.Signal[string]
 	settingsOpen    *core.Signal[bool]
 	settingsPane    *core.Signal[string]
@@ -53,8 +50,8 @@ type app struct {
 	rssFeedMsg      *core.Signal[string]
 	rssIntervalMsg  *core.Signal[string]
 	updateAuto      *core.Signal[bool]
-	updateAutoReady bool
-	updateChecking  *core.Signal[bool]
+	updateReady     oneShot
+	updateCheck     *core.Signal[updateCheckState]
 	tokenDraft      *core.Signal[string]
 	tokenState      *core.Signal[string]
 	secretSaved     *core.Signal[bool]
@@ -73,49 +70,31 @@ type app struct {
 	tgPassDraft         *core.Signal[string]
 	tgAPIIDDraft        *core.Signal[string]
 	tgAPIHashDraft      *core.Signal[string]
-	tgAutoSynced        bool
-	tgThumbBusy         bool
-	tgThumbKey          string
-	tgThumbCancel       context.CancelFunc
-	tgThumbSeq          int
-	tgOriginalBusy      *core.Signal[bool]
-	tgOriginalKey       *core.Signal[string]
-	tgOriginalErrKey    *core.Signal[string]
-	tgOriginalErrMsg    *core.Signal[string]
-	tgOriginalCancel    context.CancelFunc
-	tgOriginalSeq       int
+	tgAuto              oneShot
+	tgThumb             keyedRun
+	tgOriginal          keyedRun
+	tgOriginalView      *core.Signal[originalDownloadView]
 	tgQRImage           *core.Signal[string]
-	tgPrefetchCancel    context.CancelFunc
-	tgPrefetchSeq       int
-	tgPrefetchBusy      bool
-	tgReconcileCancel   context.CancelFunc
-	tgReconcileSeq      int
-	xPreviewBusy        bool
-	xPreviewTried       map[string]bool
-	rssEnrichBusy       bool
-	rssEnrichTried      map[string]bool
-	rssLastSync         time.Time
+	tgPrefetch          keyedRun
+	tgReconcile         keyedRun
+	xPreview            workerTries
+	rssEnrich           workerTries
+	rssPoll             rssPollState
 	rssIntervalDraft    *core.Signal[string]
-	busyRaindrop        *core.Signal[bool]
-	busyRSS             *core.Signal[bool]
-	busyTelegram        *core.Signal[bool]
+	sourceBusy          *core.Signal[sourceBusyState]
 	ytView              *core.Signal[youtubeView]
 	ytEditingCustom     *core.Signal[bool]
 	ytCustomIDDraft     *core.Signal[string]
 	ytCustomSecretDraft *core.Signal[string]
-	ytAccessToken       string
-	ytAccessExpiry      time.Time
-	ytAuthCancel        context.CancelFunc
-	ytAuthSeq           int
+	ytToken             youtubeTokenCache
+	ytAuth              youtubeAuthState
 	ytStateSeq          int
-	ytSyncSeq           int
-	ytPrevStatus        string
-	ytAutoSynced        bool
+	ytSync              youtubeSyncState
+	ytAuto              oneShot
 	syncView            *core.Signal[syncView]
 	syncURLDraft        *core.Signal[string]
 	syncKeyDraft        *core.Signal[string]
-	syncSeq             int
-	syncAutoTried       bool
+	syncRun             syncRuntime
 	searchRef           *core.Ref
 	compact             *core.Memo[bool]
 	filtered            *core.Memo[[]model.Item]
@@ -161,19 +140,16 @@ func Root(cx *core.Scope) core.Node {
 	st.ReconcileRSSFeeds(rssFeedAliases(cfg.Feeds))
 
 	a := &app{
-		cx:              cx,
-		secrets:         secrets,
-		st:              st,
-		cfg:             cfg,
-		items:           core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
-		chip:            core.NewSignal(cx, "unread"),
-		query:           core.NewSignal(cx, ""),
-		sel:             core.NewSignal(cx, ""),
-		detailOpen:      core.NewSignal(cx, false),
-		deleteOpen:      core.NewSignal(cx, false),
-		deleteCandidate: core.NewSignal(cx, (*model.Item)(nil)),
-		editing:         core.NewSignal(cx, false),
-		status:          core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
+		cx:        cx,
+		secrets:   secrets,
+		st:        st,
+		cfg:       cfg,
+		items:     core.NewSignalFunc(cx, st.Items(), func(_, _ []model.Item) bool { return false }),
+		chip:      core.NewSignal(cx, chipUnread),
+		search:    core.NewSignal(cx, searchState{}),
+		selection: core.NewSignal(cx, selectionState{}),
+		deleteDlg: core.NewSignal(cx, deleteDialogState{}),
+		status:    core.NewSignal(cx, "就绪：本机数据，未连接任何来源时显示演示条目。"),
 	}
 	a.feedsSig = core.NewSignalFunc(cx, append([]feedSettings(nil), a.cfg.Feeds...), func(_, _ []feedSettings) bool { return false })
 	var feedSeedErr error
@@ -208,16 +184,14 @@ func Root(cx *core.Scope) core.Node {
 	a.rssFeedMsg = core.NewSignal(cx, "")
 	a.rssIntervalMsg = core.NewSignal(cx, "")
 	a.updateAuto = core.NewSignal(cx, true)
-	a.updateChecking = core.NewSignal(cx, false)
+	a.updateCheck = core.NewSignal(cx, updateCheckState{})
 	a.tokenDraft = core.NewSignal(cx, "")
 	a.tokenState = core.NewSignal(cx, tokenStateNone)
 	a.secretSaved = core.NewSignal(cx, false)
 	a.telegramPath = core.NewSignal(cx, pickTelegramPath(os.Getenv("COLLECT_TELEGRAM_EXPORT"), a.cfg.TelegramExportPath))
 	a.tgSessionSaved = core.NewSignal(cx, false)
 	a.rssIntervalDraft = core.NewSignal(cx, "0")
-	a.busyRaindrop = core.NewSignal(cx, false)
-	a.busyRSS = core.NewSignal(cx, false)
-	a.busyTelegram = core.NewSignal(cx, false)
+	a.sourceBusy = core.NewSignal(cx, sourceBusyState{})
 	a.searchRef = &core.Ref{}
 	if a.cfg.RSSPollIntervalMinutes > 0 {
 		a.rssIntervalDraft.Set(fmt.Sprint(a.cfg.RSSPollIntervalMinutes))
@@ -231,10 +205,7 @@ func Root(cx *core.Scope) core.Node {
 	a.tgPassDraft = core.NewSignal(cx, "")
 	a.tgAPIIDDraft = core.NewSignal(cx, "")
 	a.tgAPIHashDraft = core.NewSignal(cx, "")
-	a.tgOriginalBusy = core.NewSignal(cx, false)
-	a.tgOriginalKey = core.NewSignal(cx, "")
-	a.tgOriginalErrKey = core.NewSignal(cx, "")
-	a.tgOriginalErrMsg = core.NewSignal(cx, "")
+	a.tgOriginalView = core.NewSignal(cx, originalDownloadView{})
 	a.tgQRImage = core.NewSignal(cx, "")
 	if a.cfg.TelegramAPIID > 0 {
 		a.tgAPIIDDraft.Set(fmt.Sprint(a.cfg.TelegramAPIID))
@@ -261,7 +232,7 @@ func Root(cx *core.Scope) core.Node {
 		a.settingsMsg.Set(feedbackMsg)
 	}
 	if items := st.Items(); len(items) > 0 {
-		a.sel.Set(items[0].Key())
+		a.selection.Set(a.selection.Get().selectKey(items[0].Key()))
 	}
 
 	a.compact = core.NewMemo(cx, func() bool {
@@ -269,10 +240,10 @@ func Root(cx *core.Scope) core.Node {
 		return w > 0 && w < 760
 	})
 	a.filtered = core.NewMemoFunc(cx, func() []model.Item {
-		return filterItems(a.items.Get(), a.chip.Get(), a.query.Get())
+		return filterItems(a.items.Get(), a.chip.Get(), a.search.Get().query)
 	}, func(_, _ []model.Item) bool { return false })
 	a.selected = core.NewMemoFunc(cx, func() *model.Item {
-		key := a.sel.Get()
+		key := a.selection.Get().key
 		for _, it := range a.items.Get() {
 			if it.Key() == key {
 				cp := it
@@ -287,17 +258,17 @@ func Root(cx *core.Scope) core.Node {
 	}, sameSelectedItem)
 
 	cx.OnKey("j", func() {
-		if !a.editing.Get() {
+		if !a.search.Get().editing {
 			a.moveSelection(1)
 		}
 	})
 	cx.OnKey("k", func() {
-		if !a.editing.Get() {
+		if !a.search.Get().editing {
 			a.moveSelection(-1)
 		}
 	})
 	cx.OnKey("s", func() {
-		if !a.editing.Get() {
+		if !a.search.Get().editing {
 			a.toggleStar()
 		}
 	})
@@ -305,13 +276,13 @@ func Root(cx *core.Scope) core.Node {
 		a.searchRef.Focus()
 	})
 	canLeaveDetail := func() bool {
-		return a.compact.Get() && a.detailOpen.Get() && a.selected.Get() != nil
+		return a.compact.Get() && a.selection.Get().detailOpen && a.selected.Get() != nil
 	}
 	cx.OnBackPressWith(func() bool {
 		if !canLeaveDetail() {
 			return false
 		}
-		a.detailOpen.Set(false)
+		a.selection.Set(a.selection.Get().closeDetail())
 		return true
 	}, core.BackOptions{Takes: canLeaveDetail})
 
@@ -351,7 +322,7 @@ func Root(cx *core.Scope) core.Node {
 	return core.View{Style: kit.FillStyle, Children: children}
 }
 
-func filterItems(items []model.Item, chip, query string) []model.Item {
+func filterItems(items []model.Item, chip chipFilter, query string) []model.Item {
 	q := strings.ToLower(strings.TrimSpace(query))
 	unicodeFold := false
 	for _, r := range q {
@@ -367,11 +338,11 @@ func filterItems(items []model.Item, chip, query string) []model.Item {
 	out := make([]model.Item, 0, capHint)
 	for _, it := range items {
 		switch chip {
-		case "unread":
+		case chipUnread:
 			if !it.Unread {
 				continue
 			}
-		case "star":
+		case chipStar:
 			if !it.Starred {
 				continue
 			}
@@ -473,7 +444,7 @@ func (a *app) mobileRoot(cx *core.Scope) core.Node {
 		Children: []core.Node{
 			listui.Mobile(cx, a.listProps()),
 			core.Show{
-				When: func() bool { return a.detailOpen.Get() && a.selected.Get() != nil },
+				When: func() bool { return a.selection.Get().detailOpen && a.selected.Get() != nil },
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{
 						Style: core.Style{

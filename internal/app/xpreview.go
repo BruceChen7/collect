@@ -14,24 +14,21 @@ const xPreviewWorkers = 4
 var fetchXPreview = xsource.FetchXPreview
 
 func (a *app) startXPreviewEnrichment() {
-	if a.xPreviewBusy {
+	if a.xPreview.running() {
 		return
-	}
-	if a.xPreviewTried == nil {
-		a.xPreviewTried = map[string]bool{}
 	}
 	var pending []model.Item
 	for _, it := range a.st.Items() {
-		if !xsource.NeedsXPreview(it) || a.xPreviewTried[it.Key()] {
+		if !xsource.NeedsXPreview(it) || a.xPreview.triedKey(it.Key()) {
 			continue
 		}
-		a.xPreviewTried[it.Key()] = true
+		a.xPreview.claim(it.Key())
 		pending = append(pending, it)
 	}
 	if len(pending) == 0 {
 		return
 	}
-	a.xPreviewBusy = true
+	a.xPreview.begin()
 	client := &http.Client{Timeout: 15 * time.Second}
 	a.runEnrichment(
 		pending,
@@ -50,7 +47,7 @@ func (a *app) startXPreviewEnrichment() {
 			return len(updated)
 		},
 		func() {
-			a.xPreviewBusy = false
+			a.xPreview.finish()
 			a.startXPreviewEnrichment()
 		},
 	)

@@ -249,18 +249,18 @@ func (a *app) invalidateTelegramSession() {
 	a.tgStateSeq++
 	a.tgSessionSaved.Set(false)
 	a.tgAuthorized.Set(false)
-	a.tgAutoSynced = false
+	a.tgAuto.reset()
 	a.tgStep.Set(tgStepIdle)
 }
 
 func (a *app) tryAutoSyncTelegram() {
-	if a.tgSessionSaved.Get() && !a.tgAutoSynced && a.syncTelegramLive() {
-		a.tgAutoSynced = true
+	if a.tgSessionSaved.Get() && !a.tgAuto.done() && a.syncTelegramLive() {
+		a.tgAuto.mark()
 	}
 }
 
 func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
-	if a.tgOp.blocks(a.busyTelegram.Get()) {
+	if a.tgOp.blocks(a.sourceIsBusy(model.SourceTelegram)) {
 		a.setTelegramFeedback("Telegram 操作正在进行中，请等待当前操作完成或取消后再试。")
 		return nil, false
 	}
@@ -285,34 +285,16 @@ func (a *app) beginTelegramOp(kind tgOpKind) (context.Context, bool) {
 }
 
 func (a *app) cancelTelegramThumb() {
-	if a.tgThumbCancel != nil {
-		a.tgThumbCancel()
-		a.tgThumbCancel = nil
-	}
-	a.tgThumbBusy = false
-	a.tgThumbKey = ""
-	a.tgThumbSeq++
+	a.tgThumb.cancel()
 }
 
 func (a *app) cancelTelegramPrefetch() {
-	if a.tgPrefetchCancel != nil {
-		a.tgPrefetchCancel()
-		a.tgPrefetchCancel = nil
-	}
-	a.tgPrefetchBusy = false
-	a.tgPrefetchSeq++
+	a.tgPrefetch.cancel()
 }
 
 func (a *app) cancelTelegramOriginal() {
-	if a.tgOriginalCancel != nil {
-		a.tgOriginalCancel()
-		a.tgOriginalCancel = nil
-	}
-	a.tgOriginalBusy.Set(false)
-	a.tgOriginalKey.Set("")
-	a.tgOriginalSeq++
-	a.tgOriginalErrKey.Set("")
-	a.tgOriginalErrMsg.Set("")
+	a.tgOriginal.cancel()
+	a.tgOriginalView.Set(originalDownloadView{})
 }
 
 func (a *app) canLoadTelegramOriginal(it model.Item) bool {
@@ -322,7 +304,7 @@ func (a *app) canLoadTelegramOriginal(it model.Item) bool {
 	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
 		return false
 	}
-	return !a.tgOp.blocks(a.busyTelegram.Get())
+	return !a.tgOp.blocks(a.sourceIsBusy(model.SourceTelegram))
 }
 
 func (a *app) loadSelectedOriginal() {
@@ -331,16 +313,13 @@ func (a *app) loadSelectedOriginal() {
 		return
 	}
 	key := it.Key()
-	if a.tgOriginalBusy.Get() && a.tgOriginalKey.Get() == key {
+	if a.tgOriginal.active(key) {
 		return
 	}
 	a.cancelTelegramOriginal()
-	a.tgOriginalSeq++
-	seq := a.tgOriginalSeq
 	ctx, cancel := context.WithTimeout(context.Background(), telegramOriginalTimeout)
-	a.tgOriginalCancel = cancel
-	a.tgOriginalBusy.Set(true)
-	a.tgOriginalKey.Set(key)
+	seq := a.tgOriginal.begin(key, cancel)
+	a.tgOriginalView.Set(originalDownloadView{busy: true, key: key})
 	cx := a.cx
 	apiID := a.cfg.TelegramAPIID
 	extID := it.ExternalID
@@ -348,23 +327,25 @@ func (a *app) loadSelectedOriginal() {
 	go func() {
 		path, err := a.downloadTelegramOriginal(ctx, apiID, extID, mime)
 		cx.Post(func() {
-			if seq != a.tgOriginalSeq {
+			if !a.tgOriginal.finish(seq) {
 				return
 			}
 			cancel()
-			a.tgOriginalBusy.Set(false)
-			a.tgOriginalKey.Set("")
-			a.tgOriginalCancel = nil
+			v := a.tgOriginalView.Get()
+			v.busy = false
+			v.key = ""
 			if err != nil {
 				if errors.Is(err, errTelegramNotLoggedIn) {
 					a.invalidateTelegramSession()
 				}
 				if !errors.Is(err, context.Canceled) {
-					a.tgOriginalErrKey.Set(key)
-					a.tgOriginalErrMsg.Set("加载原图失败：" + err.Error())
+					v.errKey = key
+					v.errMsg = "加载原图失败：" + err.Error()
 				}
+				a.tgOriginalView.Set(v)
 				return
 			}
+			a.tgOriginalView.Set(v)
 			if a.st.SetMediaLocalPath(key, path) {
 				a.refresh()
 			}
@@ -374,7 +355,7 @@ func (a *app) loadSelectedOriginal() {
 
 func (a *app) finishTelegramOp() {
 	if a.tgOp.kind == tgOpSync {
-		a.busyTelegram.Set(false)
+		a.setSourceBusy(model.SourceTelegram, false)
 	}
 	if a.tgOp.finish() {
 		a.executePendingLogout()
@@ -382,14 +363,14 @@ func (a *app) finishTelegramOp() {
 }
 
 func (a *app) syncTelegramLive() bool {
-	if a.busyTelegram.Get() {
+	if a.sourceIsBusy(model.SourceTelegram) {
 		return false
 	}
 	ctx, ok := a.beginTelegramOp(tgOpSync)
 	if !ok {
 		return false
 	}
-	a.busyTelegram.Set(true)
+	a.setSourceBusy(model.SourceTelegram, true)
 	a.setTelegramFeedback("正在同步 Telegram（增量补齐 Saved Messages）…")
 	cx := a.cx
 	cfgSnap := a.cfg
@@ -478,27 +459,21 @@ func (a *app) syncTelegramLive() bool {
 }
 
 func (a *app) cancelTelegramReconcile() {
-	if a.tgReconcileCancel != nil {
-		a.tgReconcileCancel()
-		a.tgReconcileCancel = nil
-	}
-	a.tgReconcileSeq++
+	a.tgReconcile.cancel()
 }
 
 func (a *app) startTelegramReconcile(apiID int, sessionPath string, existing []model.Item, fetched, added int) {
 	a.cancelTelegramReconcile()
-	seq := a.tgReconcileSeq
 	ctx, cancel := context.WithTimeout(context.Background(), telegramReconcileTimeout)
-	a.tgReconcileCancel = cancel
+	seq := a.tgReconcile.begin("", cancel)
 	cx := a.cx
 	go func() {
 		recon, err := a.reconcileTelegram(ctx, apiID, sessionPath, existing)
 		cx.Post(func() {
-			if seq != a.tgReconcileSeq {
+			if !a.tgReconcile.finish(seq) {
 				return
 			}
 			cancel()
-			a.tgReconcileCancel = nil
 			if err != nil {
 				a.setTelegramSyncFeedback("Telegram 同步完成：" + telegramSyncCounts(fetched, added, 0, 0) + "。" + telegramReconcileWarning(err))
 				return
@@ -1190,7 +1165,7 @@ func (a *app) maybeUpgradeTelegramOriginal(it model.Item) {
 	if it.Media[0].LocalPath != telegramThumbPath(mediaDir, msgID) {
 		return
 	}
-	if a.tgOriginalErrKey.Get() == it.Key() {
+	if a.tgOriginalView.Get().errKey == it.Key() {
 		return
 	}
 	if !a.canLoadTelegramOriginal(it) {
@@ -1224,29 +1199,22 @@ func (a *app) maybeDownloadTelegramThumb(it model.Item) {
 		return
 	}
 	key := it.Key()
-	if a.tgThumbBusy && a.tgThumbKey == key {
+	if a.tgThumb.active(key) {
 		return
 	}
 	a.cancelTelegramThumb()
 	a.cancelTelegramPrefetch()
-	a.tgThumbSeq++
-	seq := a.tgThumbSeq
 	ctx, cancel := context.WithTimeout(context.Background(), telegramThumbTimeout)
-	a.tgThumbCancel = cancel
-	a.tgThumbBusy = true
-	a.tgThumbKey = key
+	seq := a.tgThumb.begin(key, cancel)
 	cx := a.cx
 	apiID := a.cfg.TelegramAPIID
 	go func() {
 		path, err := a.downloadTelegramThumbnail(ctx, apiID, it)
 		cx.Post(func() {
-			if seq != a.tgThumbSeq {
+			if !a.tgThumb.finish(seq) {
 				return
 			}
 			cancel()
-			a.tgThumbBusy = false
-			a.tgThumbKey = ""
-			a.tgThumbCancel = nil
 			if err != nil {
 				if errors.Is(err, errTelegramNotLoggedIn) {
 					a.invalidateTelegramSession()
@@ -1350,7 +1318,7 @@ func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, 
 }
 
 func (a *app) startTelegramThumbPrefetch() {
-	if a.tgPrefetchBusy || a.tgThumbBusy || a.tgOp.blocks(a.busyTelegram.Get()) {
+	if a.tgPrefetch.running() || a.tgThumb.running() || a.tgOp.blocks(a.sourceBusy.Get().Telegram) {
 		return
 	}
 	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {
@@ -1360,11 +1328,8 @@ func (a *app) startTelegramThumbPrefetch() {
 	if len(candidates) == 0 {
 		return
 	}
-	a.tgPrefetchSeq++
-	seq := a.tgPrefetchSeq
 	ctx, cancel := context.WithCancel(a.cx.Context())
-	a.tgPrefetchCancel = cancel
-	a.tgPrefetchBusy = true
+	seq := a.tgPrefetch.begin("", cancel)
 	cx := a.cx
 	apiID := a.cfg.TelegramAPIID
 	sessionPath := a.telegramSessionPath()
@@ -1415,7 +1380,7 @@ func (a *app) startTelegramThumbPrefetch() {
 					}
 					if len(batchPaths) > 0 {
 						cx.Post(func() {
-							if seq != a.tgPrefetchSeq {
+							if a.tgPrefetch.stale(seq) {
 								return
 							}
 							if a.st.SetMediaLocalPaths(batchPaths) > 0 {
@@ -1431,12 +1396,10 @@ func (a *app) startTelegramThumbPrefetch() {
 			}
 		}
 		cx.Post(func() {
-			if seq != a.tgPrefetchSeq {
+			if !a.tgPrefetch.finish(seq) {
 				return
 			}
 			cancel()
-			a.tgPrefetchBusy = false
-			a.tgPrefetchCancel = nil
 			if errors.Is(runErr, errTelegramNotLoggedIn) {
 				a.invalidateTelegramSession()
 			}
