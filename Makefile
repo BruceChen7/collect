@@ -40,7 +40,7 @@ install-macos:
 	if [ -x "$(LSREGISTER)" ]; then "$(LSREGISTER)" -f "$$dest"; fi; \
 	if command -v mdimport >/dev/null 2>&1; then mdimport "$$dest" >/dev/null 2>&1 || true; fi; \
 	echo "已安装 $$dest"; \
-	echo "Raycast 搜索 collect 即可找到并启动。"
+	echo "Raycast 搜索 Collect 即可找到并启动。"
 
 ## Build, verify, tag and publish the release declared in nsgo.yaml (run on master).
 release:
