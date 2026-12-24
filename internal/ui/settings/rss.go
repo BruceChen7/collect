@@ -55,9 +55,10 @@ func rssBody(cx *core.Scope, pg page) core.Node {
 	)
 
 	feedMsg := inlineFeedback(cx, p.RSS.FeedMessage, "rssFeedMsg")
-	feedSection := col(core.Style{Gap: 8}, feedHead, feedCard, feedMsg)
+	failureHelper := helperLine(cx, "连续拉取失败会显示次数；成功拉取一次后计数清零。", pg.compact)
+	feedSection := col(core.Style{Gap: 8}, feedHead, feedCard, feedMsg, failureHelper)
 	if pg.compact {
-		feedSection = col(core.Style{Gap: 8}, feedHead, feedCard, feedMsg, row(core.Style{Gap: 8}, rssOPMLButtons(cx, pg)...))
+		feedSection = col(core.Style{Gap: 8}, feedHead, feedCard, feedMsg, failureHelper, row(core.Style{Gap: 8}, rssOPMLButtons(cx, pg)...))
 	}
 
 	intervalHead := sectionRow(
@@ -103,6 +104,16 @@ func rssOPMLButtons(cx *core.Scope, pg page) []core.Node {
 	return []core.Node{importBtn, exportBtn}
 }
 
+func rssFeedFailureText(failures int) string {
+	if failures <= 0 {
+		return ""
+	}
+	if failures == 1 {
+		return "更新失败 1 次，稍后重试"
+	}
+	return fmt.Sprintf("连续失败 %d 次", failures)
+}
+
 func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, idx int) core.Node {
 	colors := ui.ColorsOf(cx)
 	tileSize := core.Points(32)
@@ -111,8 +122,9 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 	}
 	titleSize := core.Points(13)
 	subSize := core.Points(11.5)
+	statusSize := core.Points(12)
 	if pg.compact {
-		titleSize, subSize = 14.5, 12.5
+		titleSize, subSize, statusSize = 14.5, 12.5, 12.5
 	}
 	titleFn := func() string {
 		f := item()
@@ -123,13 +135,42 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 	}
 	title := pg.textf(titleFn, titleSize, core.FontWeightSemibold, colors.Text)
 	title.MaxLines = 1
-	sub := pg.textf(func() string { return item().URL }, subSize, core.FontWeightNormal, colors.Muted)
-	sub.MaxLines = 1
-	del := pg.iconButton(ui.IconButton{
-		Icon: lucide.Trash, LabelFunc: func() string { return "删除 " + titleFn() },
-		TestID:  fmt.Sprintf("deleteFeed-%d", idx),
-		OnPress: func() { pg.p.RSS.OnDelete(item().URL) },
-	})
+	sub := core.Show{
+		When: func() bool { return item().ConsecutiveFailures == 0 },
+		Then: func(cx *core.Scope) core.Node {
+			t := pg.textf(func() string { return item().URL }, subSize, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
+			t.MaxLines = 1
+			return t
+		},
+		Else: func(cx *core.Scope) core.Node {
+			c := ui.ColorsOf(cx)
+			status := pg.textf(func() string { return rssFeedFailureText(item().ConsecutiveFailures) }, statusSize, core.FontWeightSemibold, c.Danger)
+			status.MaxLines = 1
+			status.Style.FlexShrink = core.Shrink(1)
+			return row(core.Style{AlignItems: core.AlignCenter, Gap: 4},
+				core.Icon{
+					SVG:       lucide.TriangleAlert(),
+					Style:     core.Style{Width: core.Pt(12), Height: core.Pt(12), FlexShrink: core.NoShrink},
+					StyleFunc: ui.Colored(c.Danger),
+				},
+				status,
+			)
+		},
+	}
+	testID := fmt.Sprintf("deleteFeed-%d", idx)
+	del := core.Show{
+		When: func() bool { return item().ConsecutiveFailures > 0 },
+		Then: func(cx *core.Scope) core.Node {
+			return pg.rssRemoveButton(cx, func() string { return "删除 " + titleFn() }, testID, func() { pg.p.RSS.OnDelete(item().URL) })
+		},
+		Else: func(*core.Scope) core.Node {
+			return pg.iconButton(ui.IconButton{
+				Icon: lucide.Trash, LabelFunc: func() string { return "删除 " + titleFn() },
+				TestID:  testID,
+				OnPress: func() { pg.p.RSS.OnDelete(item().URL) },
+			})
+		},
+	}
 	pad := core.Symmetric(8, 8)
 	minH := core.Points(52)
 	if pg.compact {

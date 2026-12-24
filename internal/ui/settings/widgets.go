@@ -58,6 +58,25 @@ func (pg page) dangerTextButton(cx *core.Scope, b ui.Button) ui.Button {
 	return pg.button(b)
 }
 
+func (pg page) rssRemoveButton(cx *core.Scope, label func() string, testID string, onPress func()) ui.Button {
+	b := ui.Button{
+		Text:      "移除",
+		LabelFunc: label,
+		Variant:   ui.ButtonGhost,
+		TestID:    testID,
+		OnPress:   onPress,
+	}
+	b.TextStyle = b.TextStyle.Merge(core.Style{Color: ui.ColorsOf(cx).Danger(), FontWeight: core.FontWeightSemibold})
+	if pg.compact {
+		b.Style = core.Style{Height: core.Pt(32), Padding: core.Symmetric(0, 8), AlignSelf: core.AlignStart, CornerRadius: 8}
+		b.TextStyle = b.TextStyle.Merge(core.Style{FontSize: 13})
+		return b
+	}
+	b.Style = core.Style{Height: core.Pt(20), Padding: core.Symmetric(0, 6), AlignSelf: core.AlignStart, CornerRadius: 8}
+	b.TextStyle = b.TextStyle.Merge(core.Style{FontSize: 12})
+	return b
+}
+
 func (pg page) input(in ui.Input) ui.Input {
 	if pg.compact {
 		in.Style = in.Style.Merge(core.Style{Height: core.Pt(mobileControlHeight), FontSize: 15, CornerRadius: mobileControlRadius})

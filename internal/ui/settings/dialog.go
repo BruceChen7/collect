@@ -11,8 +11,9 @@ import (
 )
 
 type FeedRow struct {
-	URL   string
-	Title string
+	URL                 string
+	Title               string
+	ConsecutiveFailures int
 }
 
 type TokenTone int

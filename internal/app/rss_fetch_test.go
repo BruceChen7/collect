@@ -46,9 +46,9 @@ func TestFetchRSSFeedsFetchesConcurrently(t *testing.T) {
 		snapshot[i] = feedSettings{URL: fmt.Sprintf("%s/feed/%d", srv.URL, i), Title: "Probe"}
 	}
 	adapter := &rss.RSS{HTTP: &http.Client{Timeout: 5 * time.Second}}
-	all, validators, failures, err := fetchRSSFeeds(adapter, snapshot)
-	if err != nil || failures != 0 {
-		t.Fatalf("fetchRSSFeeds err=%v failures=%d", err, failures)
+	all, validators, failed, err := fetchRSSFeeds(adapter, snapshot)
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("fetchRSSFeeds err=%v failed=%v", err, failed)
 	}
 	if len(all) != 4 || len(validators) != 4 {
 		t.Fatalf("items=%d validators=%d, want 4/4", len(all), len(validators))
@@ -77,9 +77,9 @@ func TestFetchRSSFeedsAggregatesInFeedOrder(t *testing.T) {
 		{URL: srv.URL + "/c", Title: "C"},
 	}
 	adapter := &rss.RSS{HTTP: &http.Client{Timeout: 5 * time.Second}}
-	all, validators, failures, firstErr := fetchRSSFeeds(adapter, snapshot)
-	if failures != 1 || firstErr == nil {
-		t.Fatalf("failures=%d firstErr=%v, want 1/non-nil", failures, firstErr)
+	all, validators, failed, firstErr := fetchRSSFeeds(adapter, snapshot)
+	if len(failed) != 1 || !failed[snapshot[1].URL] || firstErr == nil {
+		t.Fatalf("failed=%v firstErr=%v, want b/non-nil", failed, firstErr)
 	}
 	if len(all) != 2 || all[0].ExternalID != "a" || all[1].ExternalID != "c" {
 		t.Fatalf("items = %+v, want a then c", all)
