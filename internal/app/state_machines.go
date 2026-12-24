@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
+
 	"collect/internal/model"
 )
 
@@ -380,4 +382,57 @@ func (s selectionState) withKey(key string) selectionState {
 func (s selectionState) closeDetail() selectionState {
 	s.detailOpen = false
 	return s
+}
+
+type listAnchorPhase uint8
+
+const (
+	listAnchorNone listAnchorPhase = iota
+	listAnchorPinned
+)
+
+type listAnchor struct {
+	phase  listAnchorPhase
+	key    string
+	row    int
+	offset core.Points
+}
+
+func listAnchorFor(filtered []model.Item, key string, pos core.ListPosition, havePos bool) listAnchor {
+	if !havePos {
+		return listAnchor{phase: listAnchorNone}
+	}
+	for i, it := range filtered {
+		if it.Key() == key && i == pos.Index {
+			return listAnchor{phase: listAnchorPinned, key: key, row: i, offset: pos.Offset}
+		}
+	}
+	return listAnchor{phase: listAnchorNone}
+}
+
+type listRestorePhase uint8
+
+const (
+	listRestoreNone listRestorePhase = iota
+	listRestoreRow
+	listRestoreEnd
+)
+
+type listRestore struct {
+	phase  listRestorePhase
+	row    int
+	offset core.Points
+}
+
+func listRestoreAfterRemoval(anchor listAnchor, stillListed bool, count int) listRestore {
+	if anchor.phase != listAnchorPinned || stillListed {
+		return listRestore{phase: listRestoreNone}
+	}
+	if anchor.row < count {
+		return listRestore{phase: listRestoreRow, row: anchor.row, offset: anchor.offset}
+	}
+	if count > 0 {
+		return listRestore{phase: listRestoreEnd}
+	}
+	return listRestore{phase: listRestoreNone}
 }

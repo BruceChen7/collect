@@ -17,11 +17,11 @@ func (a *app) selectKey(key string) {
 	if key == "" {
 		return
 	}
-	anchor := a.listRemovalAnchor(key)
+	anchor := a.listAnchor(key)
 	a.selection.Set(a.selection.Get().selectKey(key))
 	a.st.MarkRead(key)
 	a.refresh()
-	a.keepListPlaceAfterRemoval(anchor)
+	a.restoreListAfterRemoval(anchor)
 	a.startRSSEnrichment()
 }
 
@@ -65,10 +65,10 @@ func (a *app) toggleStar() {
 	if key == "" {
 		return
 	}
-	anchor := a.listRemovalAnchor(key)
+	anchor := a.listAnchor(key)
 	a.st.ToggleStar(key)
 	a.refresh()
-	a.keepListPlaceAfterRemoval(anchor)
+	a.restoreListAfterRemoval(anchor)
 }
 
 func (a *app) openOriginal() {
@@ -107,43 +107,31 @@ func (a *app) copySelectedLink() {
 
 func (a *app) setStatus(s string) { a.status.Set(s) }
 
-type listRemovalAnchor struct {
-	key        string
-	index      int
-	firstShown int
-	tracked    bool
+func (a *app) listAnchor(key string) listAnchor {
+	if a.listRef == nil {
+		return listAnchor{phase: listAnchorNone}
+	}
+	pos, ok := a.listRef.ListPosition()
+	return listAnchorFor(a.filtered.Get(), key, pos, ok)
 }
 
-func (a *app) listRemovalAnchor(key string) listRemovalAnchor {
-	anchor := listRemovalAnchor{key: key, index: -1}
-	for i, it := range a.filtered.Get() {
-		if it.Key() == key {
-			anchor.index = i
-			break
-		}
-	}
-	if anchor.index < 0 || a.listRef == nil {
-		return anchor
-	}
-	if pos, ok := a.listRef.ListPosition(); ok {
-		anchor.firstShown, anchor.tracked = pos.Index, true
-	}
-	return anchor
-}
-
-func (a *app) keepListPlaceAfterRemoval(anchor listRemovalAnchor) {
-	if !anchor.tracked || anchor.index != anchor.firstShown || a.listRef == nil {
+func (a *app) restoreListAfterRemoval(anchor listAnchor) {
+	if a.listRef == nil {
 		return
 	}
 	list := a.filtered.Get()
+	stillListed := false
 	for _, it := range list {
 		if it.Key() == anchor.key {
-			return
+			stillListed = true
+			break
 		}
 	}
-	if anchor.index < len(list) {
-		a.listRef.ScrollToIndexAt(anchor.index, 0, 0, false)
-	} else if len(list) > 0 {
+	restore := listRestoreAfterRemoval(anchor, stillListed, len(list))
+	switch restore.phase {
+	case listRestoreRow:
+		a.listRef.ScrollToIndexAt(restore.row, 0, -restore.offset, false)
+	case listRestoreEnd:
 		a.listRef.ScrollToEnd(false)
 	}
 }
