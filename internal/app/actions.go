@@ -17,9 +17,11 @@ func (a *app) selectKey(key string) {
 	if key == "" {
 		return
 	}
+	anchor := a.listRemovalAnchor(key)
 	a.selection.Set(a.selection.Get().selectKey(key))
 	a.st.MarkRead(key)
 	a.refresh()
+	a.keepListPlaceAfterRemoval(anchor)
 	a.startRSSEnrichment()
 }
 
@@ -63,8 +65,10 @@ func (a *app) toggleStar() {
 	if key == "" {
 		return
 	}
+	anchor := a.listRemovalAnchor(key)
 	a.st.ToggleStar(key)
 	a.refresh()
+	a.keepListPlaceAfterRemoval(anchor)
 }
 
 func (a *app) openOriginal() {
@@ -102,3 +106,44 @@ func (a *app) copySelectedLink() {
 }
 
 func (a *app) setStatus(s string) { a.status.Set(s) }
+
+type listRemovalAnchor struct {
+	key        string
+	index      int
+	firstShown int
+	tracked    bool
+}
+
+func (a *app) listRemovalAnchor(key string) listRemovalAnchor {
+	anchor := listRemovalAnchor{key: key, index: -1}
+	for i, it := range a.filtered.Get() {
+		if it.Key() == key {
+			anchor.index = i
+			break
+		}
+	}
+	if anchor.index < 0 || a.listRef == nil {
+		return anchor
+	}
+	if pos, ok := a.listRef.ListPosition(); ok {
+		anchor.firstShown, anchor.tracked = pos.Index, true
+	}
+	return anchor
+}
+
+func (a *app) keepListPlaceAfterRemoval(anchor listRemovalAnchor) {
+	if !anchor.tracked || anchor.index != anchor.firstShown || a.listRef == nil {
+		return
+	}
+	list := a.filtered.Get()
+	for _, it := range list {
+		if it.Key() == anchor.key {
+			return
+		}
+	}
+	if anchor.index < len(list) {
+		a.listRef.ScrollToIndexAt(anchor.index, 0, 0, false)
+	} else if len(list) > 0 {
+		a.listRef.ScrollToEnd(false)
+	}
+}

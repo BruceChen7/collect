@@ -205,6 +205,7 @@ func (a *app) deleteLocalItem(it model.Item) bool {
 		}
 		a.cancelTelegramPrefetch()
 	}
+	anchor := a.listRemovalAnchor(it.Key())
 	removed, ok := a.st.DeleteItem(it.Key())
 	if !ok {
 		return false
@@ -212,6 +213,7 @@ func (a *app) deleteLocalItem(it model.Item) bool {
 	a.removeCachedMedia(removed)
 	a.items.Set(a.st.Items())
 	a.reconcileSelection()
+	a.keepListPlaceAfterRemoval(anchor)
 	a.maybeDownloadSelectedThumb()
 	if it.Source == model.SourceTelegram {
 		a.startTelegramThumbPrefetch()

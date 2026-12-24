@@ -4569,3 +4569,45 @@ func TestFilteringLargeListResetsScrollToTop(t *testing.T) {
 		t.Fatalf("filtered row top = %v, want near the top of the list (blank space above)", y)
 	}
 }
+
+func TestSelectingUnreadInLargeListKeepsRowsAtTop(t *testing.T) {
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			base := time.Date(2026, 6, 10, 22, 7, 0, 0, time.Local)
+			items := []model.Item{
+				{Source: model.SourceTelegram, ExternalID: "top-0", Kind: model.KindText, Title: "Top item A", Body: "body a", Unread: true, SavedAt: base.Add(time.Hour), SyncedAt: base},
+				{Source: model.SourceTelegram, ExternalID: "top-1", Kind: model.KindText, Title: "Top item B", Body: "body b", Unread: true, SavedAt: base.Add(2 * time.Hour), SyncedAt: base},
+			}
+			for i := 0; i < 4095; i++ {
+				items = append(items, model.Item{
+					Source: model.SourceTelegram, ExternalID: fmt.Sprintf("fill-%d", i), Kind: model.KindText,
+					Title: fmt.Sprintf("Filler item %d", i), Body: fmt.Sprintf("body %d", i), Unread: true,
+					SavedAt: base.Add(-time.Duration(i+1) * time.Minute), SyncedAt: base,
+				})
+			}
+			st.Upsert(items)
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1596, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.Press("id:items >> text:Top item B")
+	app.WaitUntil(3*time.Second, func() bool {
+		return len(app.Query("id:items >> text:Top item B")) == 0 && app.Exists("text:body b")
+	})
+	app.Settle()
+	matches := app.Query("id:items >> text:Top item A")
+	if len(matches) == 0 {
+		t.Fatal("next unread row missing from list")
+	}
+	if y := matches[0].Bounds().Origin.Y; y > 250 {
+		t.Fatalf("next unread row top = %v, want near the top of the list (blank space above)", y)
+	}
+}
