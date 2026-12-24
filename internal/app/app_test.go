@@ -4449,3 +4449,123 @@ func TestOffloadedContentRendersInDetail(t *testing.T) {
 		t.Fatalf("items.json kept offloaded content inline: %d bytes", len(raw))
 	}
 }
+
+func TestDetailTextItemHidesOpenOriginalAndEmptyNotice(t *testing.T) {
+	textTitle := "跑题一下，今天试了试 qwen3-asr 的效果，0.7B 4bit，只占用1.2G内存，配合上gemini flash lite 润色/翻译/改写，中英文混杂输入我感觉已经不输typeless了，效果好到不敢相信，强推"
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			base := time.Date(2026, 6, 10, 22, 7, 0, 0, time.Local)
+			st.Upsert([]model.Item{
+				{
+					Source: model.SourceTelegram, ExternalID: "asr-1", Kind: model.KindText,
+					Title: textTitle, Body: textTitle, Author: "SID", Starred: true, Unread: true,
+					SavedAt: base, SyncedAt: base,
+				},
+				{
+					Source: model.SourceTelegram, ExternalID: "link-1", Kind: model.KindLink,
+					Title: "只带链接没有摘要", URL: "https://example.com/no-body", Unread: true,
+					SavedAt: base.Add(-time.Minute), SyncedAt: base,
+				},
+			})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:starToggle") })
+	if app.Exists("id:openOriginal") || app.Exists("role:button 打开原文") {
+		t.Fatal("text-only item without a URL should not offer 打开原文")
+	}
+	if app.Exists("text:这条来源没有提供正文摘要。点「打开原文」阅读全文。") {
+		t.Fatal("text-only item should not claim its body is missing or ask to open the original")
+	}
+	if !app.Exists("id:starToggle") || !app.Exists("id:deleteItem") {
+		t.Fatal("detail toolbar should keep star and delete actions")
+	}
+
+	app.Press("text:只带链接没有摘要")
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("id:openOriginal") &&
+			app.Exists("text:这条来源没有提供正文摘要。点「打开原文」阅读全文。")
+	})
+}
+
+func TestMobileDetailTextItemHidesCopyAndOpenLinks(t *testing.T) {
+	title := "只有一条纯文本消息"
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			st.Upsert([]model.Item{{
+				Source: model.SourceTelegram, ExternalID: "text-1", Kind: model.KindText,
+				Title: title, Body: title, Author: "SID", Unread: true,
+				SavedAt:  time.Date(2026, 6, 10, 22, 7, 0, 0, time.Local),
+				SyncedAt: time.Date(2026, 6, 10, 22, 7, 0, 0, time.Local),
+			}})
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.Press("text:" + title)
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:starToggle") })
+	if app.Exists("id:openOriginal") {
+		t.Fatal("text-only item should not show 打开原文 on mobile")
+	}
+	if len(app.Query("role:button 复制链接")) != 0 {
+		t.Fatal("text-only item should not show 复制链接 on mobile")
+	}
+	if app.Exists("text:这条来源没有提供正文摘要。点「打开原文」阅读全文。") {
+		t.Fatal("text-only item should not show the missing-summary notice")
+	}
+}
+
+func TestFilteringLargeListResetsScrollToTop(t *testing.T) {
+	title := "跑题一下，今天试了试 qwen3-asr 的效果，0.7B 4bit，只占用1.2G内存，配合上gemini flash lite 润色/翻译/改写，中英文混杂输入我感觉已经不输typeless了，效果好到不敢相信，强推"
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		if st, err := store.Open(filepath.Join(dataDir, "items.json")); err == nil {
+			base := time.Date(2026, 6, 10, 22, 7, 0, 0, time.Local)
+			items := []model.Item{
+				{Source: model.SourceTelegram, ExternalID: "top-0", Kind: model.KindText, Title: "Top item A", Body: "body a", Unread: true, SavedAt: base.Add(time.Hour), SyncedAt: base},
+				{Source: model.SourceTelegram, ExternalID: "top-1", Kind: model.KindText, Title: "Top item B", Body: "body b", Unread: true, SavedAt: base.Add(2 * time.Hour), SyncedAt: base},
+				{Source: model.SourceTelegram, ExternalID: "asr-1", Kind: model.KindText, Title: title, Body: title, Author: "SID", Starred: true, Unread: true, SavedAt: base, SyncedAt: base},
+			}
+			for i := 0; i < 4094; i++ {
+				items = append(items, model.Item{
+					Source: model.SourceTelegram, ExternalID: fmt.Sprintf("fill-%d", i), Kind: model.KindText,
+					Title: fmt.Sprintf("Filler item %d", i), Body: fmt.Sprintf("body %d", i), Unread: true,
+					SavedAt: base.Add(-time.Duration(i+1) * time.Minute), SyncedAt: base,
+				})
+			}
+			st.Upsert(items)
+			_ = st.Close()
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: []feedSettings{}, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1596, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.Type("id:search", "q")
+	app.Settle()
+	matches := app.Query("id:items >> text:" + title)
+	if len(matches) == 0 {
+		t.Fatal("filtered row missing from list")
+	}
+	if y := matches[0].Bounds().Origin.Y; y > 250 {
+		t.Fatalf("filtered row top = %v, want near the top of the list (blank space above)", y)
+	}
+}

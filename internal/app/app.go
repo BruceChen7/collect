@@ -96,6 +96,7 @@ type app struct {
 	syncKeyDraft        *core.Signal[string]
 	syncRun             syncRuntime
 	searchRef           *core.Ref
+	listRef             *core.Ref
 	compact             *core.Memo[bool]
 	filtered            *core.Memo[[]model.Item]
 	selected            *core.Memo[*model.Item]
@@ -193,6 +194,7 @@ func Root(cx *core.Scope) core.Node {
 	a.rssIntervalDraft = core.NewSignal(cx, "0")
 	a.sourceBusy = core.NewSignal(cx, sourceBusyState{})
 	a.searchRef = &core.Ref{}
+	a.listRef = &core.Ref{}
 	if a.cfg.RSSPollIntervalMinutes > 0 {
 		a.rssIntervalDraft.Set(fmt.Sprint(a.cfg.RSSPollIntervalMinutes))
 	}

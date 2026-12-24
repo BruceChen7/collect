@@ -57,11 +57,17 @@ func View(cx *core.Scope, p Props) core.Node {
 		}
 		return "星标"
 	}
+	linkAction := func(node func() core.Node) core.Node {
+		return core.Show{
+			When: func() bool { it := sel(); return it != nil && it.URL != "" },
+			Then: func(*core.Scope) core.Node { return node() },
+		}
+	}
 	var toolbar []core.Node
 	if p.Compact {
 		toolbar = []core.Node{
 			ui.IconButton{Icon: lucide.ChevronLeft, Label: "返回", OnPress: p.OnBack},
-			openOriginal(),
+			linkAction(openOriginal),
 			core.View{Style: core.Style{FlexGrow: 1}},
 			ui.IconButton{
 				Icon: func() *core.SVG {
@@ -83,11 +89,11 @@ func View(cx *core.Scope, p Props) core.Node {
 				Icon: lucide.Trash, Label: "删除", TestID: "deleteItem",
 				OnPress: p.OnDelete,
 			},
-			copyLink(),
+			linkAction(copyLink),
 		}
 	} else {
 		toolbar = []core.Node{
-			primaryOpenButton(cx, p),
+			linkAction(func() core.Node { return primaryOpenButton(cx, p) }),
 			ui.Button{
 				Variant: ui.ButtonOutline,
 				Icon: func() *core.SVG {
@@ -416,7 +422,7 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		})
 	}
 	emptyNotice := core.Show{
-		When: func() bool { return len(paragraphs()) == 0 },
+		When: func() bool { it := sel(); return len(paragraphs()) == 0 && it != nil && it.URL != "" },
 		Then: func(*core.Scope) core.Node {
 			return kit.Txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
 		},

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
 
 	"collect/internal/model"
 	detailui "collect/internal/ui/detail"
@@ -21,12 +22,22 @@ func (a *app) setEditing(v bool) {
 	a.search.Set(s)
 }
 
-func (a *app) setChip(v string) { a.chip.Set(chipFilter(v)) }
+func (a *app) setChip(v string) {
+	a.chip.Set(chipFilter(v))
+	a.resetListScroll()
+}
 
 func (a *app) setQuery(v string) {
 	s := a.search.Get()
 	s.query = v
 	a.search.Set(s)
+	a.resetListScroll()
+}
+
+func (a *app) resetListScroll() {
+	if a.listRef != nil {
+		a.listRef.ScrollTo(core.Point{}, false)
+	}
 }
 
 func (a *app) countWhere(pred func(model.Item) bool) int {
@@ -70,6 +81,7 @@ func (a *app) listProps() listui.Props {
 		Query:      func() string { return a.search.Get().query },
 		SetQuery:   a.setQuery,
 		SearchRef:  a.searchRef,
+		ListRef:    a.listRef,
 		SetEditing: a.setEditing,
 		Filtered:   func() []model.Item { return a.filtered.Get() },
 		Count: func(chip string) int {
