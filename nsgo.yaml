@@ -19,6 +19,10 @@ icon:
     background: assets/icon-bg.png
     monochrome: assets/icon-mono.png
 
+commands:
+  - name: collect-mcp
+    package: ./cmd/collect-mcp
+
 dev:
   # native: this machine's backend; web: the browser; ios: a connected iPhone; ios_simulator; android: a connected device or emulator.
   target: native

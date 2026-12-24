@@ -63,6 +63,40 @@ type Content struct {
 	ExtractedHTML string `json:"extracted_html,omitempty"`
 }
 
+// Snapshot is a read-only view of a store file. It never writes files or
+// migrates content; its items keep offloaded bodies in their content files
+// until Content or WithContent reads them.
+type Snapshot struct {
+	s *Store
+}
+
+// OpenSnapshot reads path without creating or changing any files.
+func OpenSnapshot(path string) (*Snapshot, error) {
+	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
+	if path != "" {
+		s.contentDir = filepath.Join(filepath.Dir(path), "content")
+		if _, err := s.loadItems(path, false); err != nil {
+			return nil, err
+		}
+	}
+	for i, it := range s.items {
+		s.index[it.Key()] = i
+	}
+	return &Snapshot{s: s}, nil
+}
+
+// Items returns a copy sorted by SavedAt descending (newest first).
+func (sn *Snapshot) Items() []model.Item { return sn.s.Items() }
+
+// Content returns the full body and HTML for key.
+func (sn *Snapshot) Content(key string) (Content, bool) { return sn.s.Content(key) }
+
+// WithContent returns it with its full Body and HTML fields filled from the store.
+func (sn *Snapshot) WithContent(it model.Item) model.Item { return sn.s.WithContent(it) }
+
+// StoredContent returns the content file for key when it exists and decodes.
+func (sn *Snapshot) StoredContent(key string) (Content, bool) { return sn.s.readContentFile(key) }
+
 type dirtyKind uint8
 
 const (
@@ -81,7 +115,7 @@ func Open(path string) (*Store, error) {
 	s.done = make(chan struct{})
 	s.contentDir = filepath.Join(filepath.Dir(path), "content")
 	s.cond = sync.NewCond(&s.mu)
-	migrated, err := s.loadItems(path)
+	migrated, err := s.loadItems(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +183,7 @@ func (s *Store) Upsert(incoming []model.Item) int {
 						it.ContentHTML = old.ContentHTML
 						it.ExtractedHTML = old.ExtractedHTML
 						it.FullText = true
+						it.Offloaded = old.Offloaded
 					}
 					if old.FullTextChecked {
 						it.FullTextChecked = true
@@ -502,7 +537,7 @@ func deletedPath(path string) string {
 	return path + ".deleted.json"
 }
 
-func (s *Store) loadItems(path string) (bool, error) {
+func (s *Store) loadItems(path string, offload bool) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -531,8 +566,13 @@ func (s *Store) loadItems(path string) (bool, error) {
 		if err := dec.Decode(&it); err != nil {
 			return false, err
 		}
-		if s.offloadItem(&it) {
+		if offload && s.offloadItem(&it) {
 			migrated = true
+		}
+		if !it.Offloaded && s.contentDir != "" {
+			if _, err := os.Stat(s.contentPath(it.Key())); err == nil {
+				it.Offloaded = true
+			}
 		}
 		s.items = append(s.items, it)
 	}
@@ -557,6 +597,7 @@ func splitContent(it model.Item) (model.Item, Content, bool) {
 	meta.Body = truncateUTF8(it.Body, inlineContentLimit)
 	meta.ContentHTML = ""
 	meta.ExtractedHTML = ""
+	meta.Offloaded = true
 	return meta, content, true
 }
 
@@ -633,10 +674,12 @@ func (s *Store) currentContentLocked(key string, it model.Item) Content {
 func (s *Store) storeContentLocked(key string, it model.Item, content Content) model.Item {
 	it.Body, it.ContentHTML, it.ExtractedHTML = content.Body, content.ContentHTML, content.ExtractedHTML
 	if s.contentDir == "" {
+		it.Offloaded = false
 		return it
 	}
 	meta, _, offloaded := splitContent(it)
 	if !offloaded {
+		meta.Offloaded = false
 		s.removeContentFile(key)
 		return meta
 	}

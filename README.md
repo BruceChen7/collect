@@ -25,6 +25,26 @@ make install-macos                     # 构建并安装 macOS 版到 /Applicati
 - **Telegram**：在「设置」里填 my.telegram.org 申请的 `api_id`，把 `api_hash` 存钥匙串，再用手机号登录（验证码 + 两步验证密码），或点「扫码登录」用已登录的 Telegram 扫描二维码登录。登录后侧栏按钮变为「同步 Telegram」，点它增量补齐 Saved Messages 并核对已删/已编辑的消息，打开 App 也会自动补齐一次；未登录时该按钮仍是「导入 Telegram 导出」兜底导入。登录后图片会在后台预取高清原图并缓存到 DataDir 的 `media/`，视频缩略图也会预取；打开图片详情会自动加载高清原图（旧缩略图缓存会自动升级），加载失败可点「加载原图」重试，本地已有缓存会自动复用；保存的 X（Twitter）推文链接会在后台抓取公开预览信息（作者、正文、链接卡片/图片预览）回填标题、摘要与详情，Telegram 网页预览元信息也会用于新同步的链接；登录会话 AES-GCM 加密存 DataDir、密钥进钥匙串；导出文件导入保留兜底：用 tdl 导出 JSON 后在设置里选文件，导入成功才记住路径（环境变量 `COLLECT_TELEGRAM_EXPORT` 仍可覆盖）。
 - **YouTube**：官方 YouTube Data API v3 + Google OAuth「桌面应用」客户端（Authorization Code + PKCE，本机 `127.0.0.1` 随机端口回环回调 + 系统浏览器，只读 `youtube.readonly`；不用内嵌 WebView）。可选内置客户端：若提供环境变量 `COLLECT_YOUTUBE_CLIENT_ID` / `COLLECT_YOUTUBE_CLIENT_SECRET`（或 `.pi/secrets/youtube-client-id.txt` / `youtube-client-secret.txt`），`make release` 会经 `-ldflags "-X collect/internal/app.builtinYouTubeClientID=… -X collect/internal/app.builtinYouTubeClientSecret=…"` 注入；缺失时发布不带内置客户端的包。未注入内置客户端的包（如 `nsgo build` / `make package` 或未提供凭据的 `make release`）可以直接用：设置页会自动展开「使用自己的 OAuth 客户端」表单，填自己的 Google Cloud「桌面应用」客户端即可（**必须是「桌面应用」类型**，Web 应用类型不支持随机端口回环）；已注入内置客户端时该表单收在「高级：使用自己的 OAuth 客户端」折叠区，可填自己的 client 覆盖内置的。在「设置 → YouTube」点「连接 YouTube」在浏览器授权，首次会看到「Google 未验证此应用」提示，点「高级 → 继续」即可；refresh token 存钥匙串（`cx.Secrets()`），access token 只在内存。只同步「点赞视频」与勾选的自建播放列表（稍后观看 Watch Later 不在官方 API 开放范围，无法同步）：连接后自动补一次，之后启动 App 自动补一次、侧栏「同步 YouTube」随时手动同步（刷新全部/下拉刷新也包含已连接的 YouTube）；条目以 `videoId` 去重，保留所在列表标签，详情页以 16:9 大封面展示、点封面或「打开原文」跳 YouTube。授权过期/撤销（`invalid_grant`）时提示重新连接，已入库条目保留；断开连接只清凭据、保留条目。
 
+## MCP Server（给 Agent 搜索收藏）
+
+应用通过 NSGo `commands` 随 macOS 包附带一个只读 CLI：`collect-mcp`（安装后在 `/Applications/Collect.app/Contents/MacOS/collect-mcp`；`nsgo build` / `make install-macos` 会自动构建并签名；Android 包不包含该命令）。它通过 **STDIO / STDOUT** 跑 MCP Server（stdout 只输出 JSON-RPC，诊断信息走 stderr），协议固定为最新版 **2026-07-28 无状态模型**：客户端先 `server/discover`，之后每个请求自带 `_meta` 协议版本/能力，不需要 `initialize` 握手，也不在服务端保存会话状态。stdin 关闭时会先等已收到请求的响应写完再退出。每次查询直接读本机 `<DataDir>/items.json` 与 `content/`（按文件 mtime/size 自动刷新缓存），不写任何文件，所以 App 开着或关着都能用，同步后的新条目立即可搜。
+
+MCP 客户端配置示例（路径按实际安装位置调整）：
+
+```json
+{
+  "mcpServers": {
+    "collect": {
+      "command": "/Applications/Collect.app/Contents/MacOS/collect-mcp"
+    }
+  }
+}
+```
+
+- `search_items`：按关键词搜索收藏。`query` 按空白拆成多个词，全部命中才算匹配（大小写不敏感），匹配标题、全文正文、URL、作者、容器、来源和标签；`source`（`telegram`/`raindrop`/`rss`/`youtube`）、`tag`、`starred`、`unread` 过滤；`limit` 默认 20 最大 100，`offset` 分页；返回 `total`/`count`/`has_more` 与每条摘要、命中上下文和 `key`。`query` 留空按收藏时间列出最新条目。
+- `get_item`：按 `search_items` 返回的 `key`（`<source>:<external_id>`）读取完整条目与纯文本正文；正文可用 `offset` / `max_chars`（默认 20000，最大 200000）分页，返回 `body_chars` 与 `truncated`，以及来源、作者、标签、媒体信息等元数据。
+- 数据目录默认与 App 一致（macOS：`~/Library/Application Support/dev.nsgo.collect`）；可用 `--data-dir <path>` 或环境变量 `COLLECT_DATA_DIR` 覆盖。开发时直接 `mise exec -- go run ./cmd/collect-mcp`。
+
 ## 多端同步（可选）
 
 只同步本地用户状态与 RSS 订阅列表：星标、已读、删除墓碑，以及 RSS 订阅（URL + 标题；增删改按时间后写胜出、同时间退订优先，ETag/Last-Modified 等本机缓存不同步）；每台设备仍各自连接来源拉取条目，正文/媒体/全文/设置/来源凭据都不同步。通道使用你自己的 Cloudflare 免费账号：Worker + D1 追加加密操作日志（不用 KV/R2/Durable Objects），部署步骤与接口见 `cloudflare/sync-worker/README.md`。
@@ -71,4 +91,5 @@ mise exec -- scripts/verify-release.sh X.Y.Z
 
 - `internal/sources/{raindrop,rss,telegram,x,youtube}`：Raindrop 分页（httptest）、RSS/Atom 解析、304 条件请求、OPML、全文抽取、Telegram 富文本导入/消息映射/会话加密、X 预览解析与兜底、YouTube OAuth PKCE/换票/刷新（httptest）、播放列表分页与条目映射去重；
 - `internal/store`：合并保留本地状态、排序、文件往返；
-- `internal/app` 界面集成测试：桌面端列表选择 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理、YouTube 设置四态/自定义 client 保存清除/浏览器授权回调（state 校验、error、完整授权与勾选持久化）/同步 busy/断开与过期后条目保留；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`。
+- `internal/app` 界面集成测试：桌面端列表选择 + 星标、搜索过滤、移动端列表→详情→返回、Telegram 同步/缩略图/登录态、RSS 订阅管理、YouTube 设置四态/自定义 client 保存清除/浏览器授权回调（state 校验、error、完整授权与勾选持久化）/同步 busy/断开与过期后条目保留；`TestScreenshot*` 在 `nsgo test -target macos` 下产出真窗口截图到 `internal/app/.nsgo/test/screenshots/macos/`；
+- `internal/mcpserver`：搜索排序/过滤/分页/摘要/Unicode 大小写、只读快照与 offloaded 全文检索、MCP 2026-07-28 无状态 `server/discover` + `tools/call` 原始协议（无 initialize 握手）与 SDK 客户端工具往返、数据目录解析。
