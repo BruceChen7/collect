@@ -48,6 +48,7 @@ type Props struct {
 	Query       func() string
 	SetQuery    func(string)
 	SearchRef   *core.Ref
+	ListRef     *core.Ref
 	SetEditing  func(bool)
 	Filtered    func() []model.Item
 	Count       func(chip string) int
@@ -262,6 +263,7 @@ func mobileItemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node 
 		Label: "收藏条目",
 		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
 		Children: []core.Node{core.List{
+			Ref:    p.ListRef,
 			TestID: "items",
 			Count:  func() int { return len(p.Filtered()) },
 			Key: func(i int) any {
@@ -303,6 +305,7 @@ func mobileItemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node 
 
 func itemsList(cx *core.Scope, p Props, entrance *listEntrance) core.Node {
 	return ui.List{
+		Ref:    p.ListRef,
 		Label:  "收藏条目",
 		TestID: "items",
 		Count:  func() int { return len(p.Filtered()) },
