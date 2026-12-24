@@ -257,13 +257,13 @@ func (s *Store) ApplyRemoteOps(ops []syncstate.Op) bool {
 				s.deleted[key] = true
 				deletedChanged = true
 			}
-			if pos, ok := s.index[key]; ok {
+			if pos, ok := s.index[parseItemKey(key)]; ok {
 				s.removeItemLocked(pos)
 				itemsChanged = true
 			}
 			continue
 		}
-		if pos, ok := s.index[key]; ok {
+		if pos, ok := s.index[parseItemKey(key)]; ok {
 			if s.items[pos].Starred != st.Starred || s.items[pos].Unread == st.Read {
 				s.items[pos].Starred = st.Starred
 				s.items[pos].Unread = !st.Read
@@ -291,9 +291,9 @@ func (s *Store) removeItemLocked(pos int) {
 	key := s.items[pos].Key()
 	copy(s.items[pos:], s.items[pos+1:])
 	s.items = s.items[:len(s.items)-1]
-	s.index = make(map[string]int, len(s.items))
+	s.index = make(map[itemKey]int, len(s.items))
 	for i, it := range s.items {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	s.removeContentFile(key)
 }

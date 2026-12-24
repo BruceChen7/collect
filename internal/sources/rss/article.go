@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"codeberg.org/readeck/go-readability/v2"
@@ -25,6 +26,8 @@ import (
 type ArticleExtractor struct {
 	HTTP              *http.Client
 	AllowPrivateHosts bool
+	clientOnce        sync.Once
+	client            *http.Client
 }
 
 type ExtractedArticle struct {
@@ -38,11 +41,14 @@ func (e *ArticleExtractor) Extract(ctx context.Context, rawURL string) (string, 
 }
 
 func (e *ArticleExtractor) ExtractArticle(ctx context.Context, rawURL string) (ExtractedArticle, error) {
-	client := e.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
-	return extractArticleContent(ctx, clientForArticle(client, e.AllowPrivateHosts), rawURL)
+	return extractArticleContent(ctx, e.httpClient(), rawURL)
+}
+
+func (e *ArticleExtractor) httpClient() *http.Client {
+	e.clientOnce.Do(func() {
+		e.client = clientForArticle(e.HTTP, e.AllowPrivateHosts)
+	})
+	return e.client
 }
 
 var articleURLField = regexp.MustCompile(`(?i)Article URL:\s*(https?://[^\s]+)`)
@@ -326,6 +332,7 @@ func clientForArticle(base *http.Client, allowPrivate bool) *http.Client {
 		}
 		if tr != nil {
 			tr.DialContext = restrictedDialContext(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+			tr.DisableKeepAlives = true
 			clone.Transport = tr
 		}
 	}

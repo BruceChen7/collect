@@ -50,7 +50,7 @@ type Props struct {
 	SearchRef   *core.Ref
 	ListRef     *core.Ref
 	SetEditing  func(bool)
-	Filtered    func() []model.Item
+	Filtered    func() []*model.Item
 	Count       func(chip string) int
 	SelectedKey func() string
 	SelectKey   func(string)
@@ -409,7 +409,7 @@ func sameLocalDay(a, b time.Time) bool {
 	return ay == by && am == bm && ad == bd
 }
 
-func desktopGroupStart(items []model.Item, i int) bool {
+func desktopGroupStart(items []*model.Item, i int) bool {
 	if i < 0 || i >= len(items) {
 		return false
 	}
@@ -419,7 +419,7 @@ func desktopGroupStart(items []model.Item, i int) bool {
 	return !sameLocalDay(items[i-1].SavedAt, items[i].SavedAt)
 }
 
-func desktopGroupCount(items []model.Item, i int) int {
+func desktopGroupCount(items []*model.Item, i int) int {
 	if i < 0 || i >= len(items) {
 		return 0
 	}
@@ -433,7 +433,7 @@ func desktopGroupCount(items []model.Item, i int) int {
 	return count
 }
 
-func desktopGroupLabel(items []model.Item, i int, now time.Time) string {
+func desktopGroupLabel(items []*model.Item, i int, now time.Time) string {
 	if i < 0 || i >= len(items) {
 		return ""
 	}
@@ -480,7 +480,7 @@ func desktopItemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.An
 		if i < 0 || i >= len(list) {
 			return model.Item{}
 		}
-		return list[i]
+		return *list[i]
 	}
 	selected := func() bool {
 		it := item()
@@ -649,7 +649,7 @@ func itemRow(cx *core.Scope, p Props, row core.ListRow, animated *core.AnimatedS
 		if i < 0 || i >= len(list) {
 			return model.Item{}
 		}
-		return list[i]
+		return *list[i]
 	}
 	selected := func() bool {
 		it := item()

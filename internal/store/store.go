@@ -30,9 +30,10 @@ type Store struct {
 	path       string
 	contentDir string
 	items      []model.Item
-	index      map[string]int // Key -> position in items
+	index      map[itemKey]int
 	deleted    map[string]bool
 	syncState  syncData
+	intern     map[string]string
 
 	seq          uint64
 	savedSeq     uint64
@@ -53,7 +54,7 @@ const (
 )
 
 const (
-	inlineContentLimit = 1024
+	inlineContentLimit = 256
 )
 
 // Content is an item's full body and HTML, offloaded to per-item files when large.
@@ -72,7 +73,7 @@ type Snapshot struct {
 
 // OpenSnapshot reads path without creating or changing any files.
 func OpenSnapshot(path string) (*Snapshot, error) {
-	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
+	s := &Store{path: path, index: map[itemKey]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
 	if path != "" {
 		s.contentDir = filepath.Join(filepath.Dir(path), "content")
 		if _, err := s.loadItems(path, false); err != nil {
@@ -80,7 +81,7 @@ func OpenSnapshot(path string) (*Snapshot, error) {
 		}
 	}
 	for i, it := range s.items {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	return &Snapshot{s: s}, nil
 }
@@ -97,6 +98,109 @@ func (sn *Snapshot) WithContent(it model.Item) model.Item { return sn.s.WithCont
 // StoredContent returns the content file for key when it exists and decodes.
 func (sn *Snapshot) StoredContent(key string) (Content, bool) { return sn.s.readContentFile(key) }
 
+type itemKey struct {
+	source     model.Source
+	externalID string
+}
+
+func keyOf(it model.Item) itemKey {
+	return itemKey{source: it.Source, externalID: it.ExternalID}
+}
+
+func parseItemKey(raw string) itemKey {
+	source, externalID, ok := strings.Cut(raw, ":")
+	if !ok {
+		return itemKey{externalID: raw}
+	}
+	return itemKey{source: model.Source(source), externalID: externalID}
+}
+
+var sharedZones sync.Map
+
+type zoneKey struct {
+	name   string
+	offset int
+}
+
+func canonicalTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	loc := t.Location()
+	if loc == time.UTC || loc == time.Local {
+		return t
+	}
+	name, offset := t.Zone()
+	if offset == 0 {
+		return t.UTC()
+	}
+	key := zoneKey{name: name, offset: offset}
+	if cached, ok := sharedZones.Load(key); ok {
+		return t.In(cached.(*time.Location))
+	}
+	shared, _ := sharedZones.LoadOrStore(key, time.FixedZone(name, offset))
+	return t.In(shared.(*time.Location))
+}
+
+func canonicalSource(source model.Source) model.Source {
+	switch source {
+	case model.SourceTelegram:
+		return model.SourceTelegram
+	case model.SourceRaindrop:
+		return model.SourceRaindrop
+	case model.SourceRSS:
+		return model.SourceRSS
+	case model.SourceYouTube:
+		return model.SourceYouTube
+	}
+	return source
+}
+
+func canonicalKind(kind model.Kind) model.Kind {
+	switch kind {
+	case model.KindLink:
+		return model.KindLink
+	case model.KindText:
+		return model.KindText
+	case model.KindArticle:
+		return model.KindArticle
+	case model.KindImage:
+		return model.KindImage
+	case model.KindVideo:
+		return model.KindVideo
+	case model.KindFile:
+		return model.KindFile
+	}
+	return kind
+}
+
+func (s *Store) internString(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if s.intern == nil {
+		s.intern = map[string]string{}
+	}
+	if cached, ok := s.intern[raw]; ok {
+		return cached
+	}
+	s.intern[raw] = raw
+	return raw
+}
+
+func (s *Store) canonicalItem(it model.Item) model.Item {
+	it.Source = canonicalSource(it.Source)
+	it.Kind = canonicalKind(it.Kind)
+	it.Container = s.internString(it.Container)
+	it.FeedURL = s.internString(it.FeedURL)
+	it.SavedAt = canonicalTime(it.SavedAt)
+	it.SyncedAt = canonicalTime(it.SyncedAt)
+	if it.URL != "" && it.URL == it.ExternalID {
+		it.URL = it.ExternalID
+	}
+	return it
+}
+
 type dirtyKind uint8
 
 const (
@@ -107,7 +211,7 @@ const (
 
 // Open loads the file at path if present; a missing file starts empty.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, index: map[string]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
+	s := &Store{path: path, index: map[itemKey]int{}, deleted: map[string]bool{}, syncState: newSyncData()}
 	if path == "" {
 		return s, nil
 	}
@@ -120,7 +224,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	for i, it := range s.items {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	if migrated {
 		_ = saveItemsFile(path, s.items)
@@ -161,13 +265,15 @@ func (s *Store) Upsert(incoming []model.Item) int {
 		return 0
 	}
 	added := 0
-	for _, it := range incoming {
+	for _, incomingItem := range incoming {
+		it := s.canonicalItem(incomingItem)
 		key := it.Key()
+		ik := keyOf(it)
 		if s.deleted[key] {
 			continue
 		}
 		st, hasState := s.syncState.States[key]
-		if pos, ok := s.index[key]; ok {
+		if pos, ok := s.index[ik]; ok {
 			old := s.items[pos]
 			if hasState {
 				it.Starred, it.Unread = st.Starred, !st.Read
@@ -222,7 +328,7 @@ func (s *Store) Upsert(incoming []model.Item) int {
 			it.Starred, it.Unread = st.Starred, !st.Read
 		}
 		s.items = append(s.items, s.storeContentLocked(key, it, Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}))
-		s.index[key] = len(s.items) - 1
+		s.index[ik] = len(s.items) - 1
 		added++
 	}
 	s.markDirtyLocked(dirtyItems)
@@ -234,7 +340,7 @@ func (s *Store) Upsert(incoming []model.Item) int {
 func (s *Store) ToggleStar(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pos, ok := s.index[key]
+	pos, ok := s.index[parseItemKey(key)]
 	if !ok {
 		return false
 	}
@@ -254,16 +360,16 @@ func (s *Store) ToggleStar(key string) bool {
 func (s *Store) DeleteItem(key string) (model.Item, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pos, ok := s.index[key]
+	pos, ok := s.index[parseItemKey(key)]
 	if !ok {
 		return model.Item{}, false
 	}
 	removed := s.items[pos]
 	copy(s.items[pos:], s.items[pos+1:])
 	s.items = s.items[:len(s.items)-1]
-	s.index = make(map[string]int, len(s.items))
+	s.index = make(map[itemKey]int, len(s.items))
 	for i, it := range s.items {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	s.removeContentFile(key)
 	if s.deleted == nil {
@@ -280,7 +386,7 @@ func (s *Store) DeleteItem(key string) (model.Item, bool) {
 func (s *Store) SetExtractedText(key, rawURL, body, extractedHTML string, fullText, fullTextChecked, htmlChecked bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pos, ok := s.index[key]
+	pos, ok := s.index[parseItemKey(key)]
 	if !ok || strings.TrimSpace(s.items[pos].URL) != strings.TrimSpace(rawURL) {
 		return false
 	}
@@ -348,9 +454,9 @@ func (s *Store) DeleteRSSFeed(feedURL string, containers ...string) int {
 		return 0
 	}
 	s.items = kept
-	s.index = make(map[string]int, len(kept))
+	s.index = make(map[itemKey]int, len(kept))
 	for i, it := range kept {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	s.markDirtyLocked(dirtyItems)
 	return removed
@@ -466,9 +572,9 @@ func (s *Store) ReconcileRSSFeeds(feeds map[string][]string) (removed, linked in
 		return 0, 0
 	}
 	s.items = kept
-	s.index = make(map[string]int, len(kept))
+	s.index = make(map[itemKey]int, len(kept))
 	for i, it := range kept {
-		s.index[it.Key()] = i
+		s.index[keyOf(it)] = i
 	}
 	s.markDirtyLocked(dirtyItems)
 	return removed, linked
@@ -478,7 +584,7 @@ func (s *Store) ReconcileRSSFeeds(feeds map[string][]string) (removed, linked in
 func (s *Store) SetMediaLocalPath(key, localPath string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pos, ok := s.index[key]
+	pos, ok := s.index[parseItemKey(key)]
 	if !ok || len(s.items[pos].Media) == 0 {
 		return false
 	}
@@ -499,7 +605,7 @@ func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
 		if localPath == "" {
 			continue
 		}
-		pos, ok := s.index[key]
+		pos, ok := s.index[parseItemKey(key)]
 		if !ok || len(s.items[pos].Media) == 0 || s.items[pos].Media[0].LocalPath != "" {
 			continue
 		}
@@ -518,7 +624,7 @@ func (s *Store) SetMediaLocalPaths(paths map[string]string) int {
 func (s *Store) MarkRead(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if pos, ok := s.index[key]; ok && s.items[pos].Unread {
+	if pos, ok := s.index[parseItemKey(key)]; ok && s.items[pos].Unread {
 		s.items[pos].Unread = false
 		s.recordLocalOpLocked(syncstate.Op{Key: key, Kind: syncstate.OpRead, At: time.Now().UnixMilli()})
 		s.markDirtyLocked(dirtyItems | dirtySync)
@@ -566,8 +672,16 @@ func (s *Store) loadItems(path string, offload bool) (bool, error) {
 		if err := dec.Decode(&it); err != nil {
 			return false, err
 		}
-		if offload && s.offloadItem(&it) {
-			migrated = true
+		it = s.canonicalItem(it)
+		if offload {
+			if it.Offloaded {
+				if trimmed := truncateUTF8(it.Body, inlineContentLimit); len(trimmed) != len(it.Body) {
+					it.Body = trimmed
+					migrated = true
+				}
+			} else if s.offloadItem(&it) {
+				migrated = true
+			}
 		}
 		if !it.Offloaded && s.contentDir != "" {
 			if _, err := os.Stat(s.contentPath(it.Key())); err == nil {
@@ -612,7 +726,7 @@ func truncateUTF8(s string, max int) string {
 		}
 		cut = i
 	}
-	return s[:cut]
+	return strings.Clone(s[:cut])
 }
 
 // offloadItem moves an item's large content to its content file and strips it
@@ -693,7 +807,7 @@ func (s *Store) storeContentLocked(key string, it model.Item, content Content) m
 // large ones are read from their content file.
 func (s *Store) Content(key string) (Content, bool) {
 	s.mu.Lock()
-	pos, ok := s.index[key]
+	pos, ok := s.index[parseItemKey(key)]
 	if !ok {
 		s.mu.Unlock()
 		return Content{}, false
