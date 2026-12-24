@@ -29,6 +29,10 @@ type Props struct {
 	OnLoadOriginal  func()
 }
 
+func hasOriginalLink(it *model.Item) bool {
+	return it != nil && it.URL != ""
+}
+
 func View(cx *core.Scope, p Props) core.Node {
 	colors := ui.ColorsOf(cx)
 	sel := p.Selected
@@ -38,7 +42,7 @@ func View(cx *core.Scope, p Props) core.Node {
 			Text:     "打开原文",
 			Variant:  ui.ButtonPrimary,
 			Icon:     lucide.ExternalLink,
-			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
+			Disabled: func() bool { return !hasOriginalLink(sel()) },
 			OnPress:  p.OnOpenOriginal,
 			TestID:   "openOriginal",
 		}
@@ -47,7 +51,7 @@ func View(cx *core.Scope, p Props) core.Node {
 		return ui.Button{
 			Variant: ui.ButtonGhost, Icon: lucide.Copy,
 			Label:    "复制链接",
-			Disabled: func() bool { it := sel(); return it == nil || it.URL == "" },
+			Disabled: func() bool { return !hasOriginalLink(sel()) },
 			OnPress:  p.OnCopyLink,
 		}
 	}
@@ -59,7 +63,7 @@ func View(cx *core.Scope, p Props) core.Node {
 	}
 	linkAction := func(node func() core.Node) core.Node {
 		return core.Show{
-			When: func() bool { it := sel(); return it != nil && it.URL != "" },
+			When: func() bool { return hasOriginalLink(sel()) },
 			Then: func(*core.Scope) core.Node { return node() },
 		}
 	}
@@ -422,7 +426,7 @@ func detailBody(cx *core.Scope, p Props) core.Node {
 		})
 	}
 	emptyNotice := core.Show{
-		When: func() bool { it := sel(); return len(paragraphs()) == 0 && it != nil && it.URL != "" },
+		When: func() bool { return len(paragraphs()) == 0 && hasOriginalLink(sel()) },
 		Then: func(*core.Scope) core.Node {
 			return kit.Txt(cx, "这条来源没有提供正文摘要。点「打开原文」阅读全文。", 14, core.FontWeightNormal, colors.Muted)
 		},
@@ -647,10 +651,7 @@ func provRow(cx *core.Scope, label string, value func() string) core.Node {
 
 func primaryOpenButton(cx *core.Scope, p Props) core.Node {
 	sel := p.Selected
-	disabled := func() bool {
-		it := sel()
-		return it == nil || it.URL == ""
-	}
+	disabled := func() bool { return !hasOriginalLink(sel()) }
 	return core.View{
 		TestID:   "openOriginal",
 		Role:     core.RoleButton,

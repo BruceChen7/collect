@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
+
 	"collect/internal/model"
 )
 
@@ -215,5 +217,43 @@ func TestSelectionAndFilterState(t *testing.T) {
 	sel = sel.withKey("b")
 	if sel.key != "b" || sel.detailOpen {
 		t.Fatal("withKey should preserve detail state")
+	}
+}
+
+func TestListAnchorAndRestore(t *testing.T) {
+	items := []model.Item{
+		{ExternalID: "a"},
+		{ExternalID: "b"},
+		{ExternalID: "c"},
+	}
+	key := items[1].Key()
+	pinned := listAnchorFor(items, key, core.ListPosition{Index: 1, Offset: 6}, true)
+	if pinned.phase != listAnchorPinned || pinned.key != key || pinned.row != 1 || pinned.offset != 6 {
+		t.Fatalf("pinned anchor = %+v", pinned)
+	}
+	if got := listAnchorFor(items, key, core.ListPosition{Index: 1}, false); got.phase != listAnchorNone {
+		t.Fatalf("anchor without list position = %+v, want none", got)
+	}
+	if got := listAnchorFor(items, key, core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
+		t.Fatalf("anchor below first visible row = %+v, want none", got)
+	}
+	if got := listAnchorFor(items, "missing", core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
+		t.Fatalf("anchor for absent key = %+v, want none", got)
+	}
+
+	if got := listRestoreAfterRemoval(pinned, true, 3); got.phase != listRestoreNone {
+		t.Fatalf("restore while row remains = %+v, want none", got)
+	}
+	if got := listRestoreAfterRemoval(pinned, false, 3); got.phase != listRestoreRow || got.row != 1 || got.offset != 6 {
+		t.Fatalf("restore next row = %+v, want row 1 offset 6", got)
+	}
+	if got := listRestoreAfterRemoval(pinned, false, 1); got.phase != listRestoreEnd {
+		t.Fatalf("restore past last row = %+v, want end", got)
+	}
+	if got := listRestoreAfterRemoval(pinned, false, 0); got.phase != listRestoreNone {
+		t.Fatalf("restore into empty list = %+v, want none", got)
+	}
+	if got := listRestoreAfterRemoval(listAnchor{phase: listAnchorNone}, false, 3); got.phase != listRestoreNone {
+		t.Fatalf("restore without anchor = %+v, want none", got)
 	}
 }
