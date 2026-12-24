@@ -81,6 +81,7 @@ type Item struct {
 	Unread          bool            `json:"unread"`
 	SavedAt         time.Time       `json:"saved_at"`
 	SyncedAt        time.Time       `json:"synced_at"`
+	Offloaded       bool            `json:"offloaded,omitempty"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
 }
 

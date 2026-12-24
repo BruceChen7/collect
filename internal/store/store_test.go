@@ -2,9 +2,12 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -716,5 +719,151 @@ func TestWriteBehindCoalescesConcurrentMutations(t *testing.T) {
 	}
 	if pending := reopened.SyncPending(); len(pending) == 0 {
 		t.Fatal("concurrent star ops were not persisted")
+	}
+}
+
+func TestOpenSnapshotReadsOffloadedContentWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullBody := strings.Repeat("alpha beta gamma ", 120)
+	it := sample("big", time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	it.Body = fullBody
+	s.Upsert([]model.Item{it})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, dir)
+
+	sn, err := OpenSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := sn.Items()
+	if len(items) != 1 {
+		t.Fatalf("snapshot items = %d, want 1", len(items))
+	}
+	if items[0].Body == fullBody {
+		t.Fatal("expected large body to be offloaded in items.json")
+	}
+	if !items[0].Offloaded {
+		t.Fatal("snapshot item missing offloaded marker")
+	}
+	if got := sn.WithContent(items[0]); got.Body != fullBody {
+		t.Fatalf("WithContent body = %d chars, want %d", len(got.Body), len(fullBody))
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatal("OpenSnapshot changed files in the data directory")
+	}
+
+	missing := filepath.Join(dir, "missing", "items.json")
+	empty, err := OpenSnapshot(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty.Items()) != 0 {
+		t.Fatalf("missing snapshot items = %d, want 0", len(empty.Items()))
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenSnapshot created directory: stat err = %v", err)
+	}
+}
+
+func readTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		out[rel] = string(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestOpenSnapshotDoesNotMigrateInlineContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	fullBody := strings.Repeat("legacy inline body ", 120)
+	raw, err := json.Marshal([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "legacy", Kind: model.KindArticle,
+		Title: "Legacy", Body: fullBody,
+		SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, dir)
+
+	sn, err := OpenSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := sn.Items()
+	if len(items) != 1 || items[0].Body != fullBody {
+		t.Fatalf("snapshot item body = %d chars, want %d inline chars", len(items[0].Body), len(fullBody))
+	}
+	if got := sn.WithContent(items[0]); got.Body != fullBody {
+		t.Fatalf("WithContent body = %d chars, want %d", len(got.Body), len(fullBody))
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatal("OpenSnapshot migrated or wrote files")
+	}
+}
+
+func TestOffloadedMarkerPersistsAndClears(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := strings.Repeat("large-body ", 200)
+	s.Upsert([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "marker", Kind: model.KindArticle,
+		Title: "Marker", Body: large,
+		SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+	}})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := reopened.Items()
+	if len(items) != 1 || !items[0].Offloaded {
+		t.Fatalf("reopened item = %+v, want offloaded marker", items)
+	}
+	reopened.Upsert([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "marker", Kind: model.KindArticle,
+		Title: "Marker", Body: "small body",
+		SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+	}})
+	if got := reopened.Items()[0]; got.Offloaded || got.Body != "small body" {
+		t.Fatalf("shrunk item = %+v, want inline body without offloaded marker", got)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

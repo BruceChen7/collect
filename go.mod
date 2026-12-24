@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	codeberg.org/readeck/go-readability/v2 v2.1.3
 	github.com/gotd/td v0.180.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/nsgo-dev/nsgo v0.7.0
 	golang.org/x/net v0.64.0
 	rsc.io/qr v0.2.0
@@ -44,7 +45,6 @@ require (
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
-	github.com/modelcontextprotocol/go-sdk v1.9.1 // indirect
 	github.com/ogen-go/ogen v1.23.0 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
