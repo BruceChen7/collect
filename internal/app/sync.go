@@ -86,7 +86,55 @@ type rssFeedResult struct {
 	err       error
 }
 
-func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]feedValidators, int, error) {
+type rssFeedOutcome struct {
+	validator feedValidators
+	failed    bool
+}
+
+func (o rssFeedOutcome) nextFailures(previous int) int {
+	if o.failed {
+		return previous + 1
+	}
+	return 0
+}
+
+func failedRSSFeedCount(outcomes map[string]rssFeedOutcome) int {
+	failures := 0
+	for _, outcome := range outcomes {
+		if outcome.failed {
+			failures++
+		}
+	}
+	return failures
+}
+
+func rssPersistenceSuffix(settingsErr, reloadErr error) string {
+	switch {
+	case settingsErr != nil:
+		return "但订阅状态未持久化：" + settingsErr.Error()
+	case reloadErr != nil:
+		return "但订阅列表未刷新：" + reloadErr.Error()
+	default:
+		return ""
+	}
+}
+
+func rssPersistenceParenthetical(settingsErr, reloadErr error) string {
+	var note string
+	if settingsErr != nil {
+		note += "（订阅状态未持久化：" + settingsErr.Error() + "）"
+	}
+	if reloadErr != nil {
+		note += "（订阅列表未刷新：" + reloadErr.Error() + "）"
+	}
+	return note
+}
+
+func shouldReportRSSPoll(auto bool, settingsErr, reloadErr error, added, failures int) bool {
+	return !auto || settingsErr != nil || reloadErr != nil || added > 0 || failures > 0
+}
+
+func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]rssFeedOutcome, error) {
 	results := make([]rssFeedResult, len(snapshot))
 	jobs := make(chan int, len(snapshot))
 	for i := range snapshot {
@@ -119,21 +167,20 @@ func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map
 	}
 	wg.Wait()
 	var all []model.Item
-	validators := make(map[string]feedValidators, len(snapshot))
-	failures := 0
+	outcomes := make(map[string]rssFeedOutcome, len(snapshot))
 	var firstErr error
 	for i, res := range results {
 		if !res.ok {
-			failures++
+			outcomes[snapshot[i].URL] = rssFeedOutcome{failed: true}
 			if firstErr == nil {
 				firstErr = res.err
 			}
 			continue
 		}
-		validators[snapshot[i].URL] = res.validator
+		outcomes[snapshot[i].URL] = rssFeedOutcome{validator: res.validator}
 		all = append(all, res.items...)
 	}
-	return all, validators, failures, firstErr
+	return all, outcomes, firstErr
 }
 
 func rssPollDue(last time.Time, intervalMinutes int, now time.Time) bool {
@@ -189,22 +236,46 @@ func (a *app) syncRSS(auto bool) {
 	cx := a.cx
 	go func() {
 		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
-		all, validators, failures, firstErr := fetchRSSFeeds(adapter, snapshot)
-		cx.Post(func() {
-			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
-				a.setRSSBusy(false)
-				a.setFeedback("RSS 轮询失败：" + firstErr.Error())
-				return
+		all, outcomes, firstErr := fetchRSSFeeds(adapter, snapshot)
+		containers := make(map[string]string)
+		for _, it := range all {
+			url := strings.TrimSpace(it.FeedURL)
+			if url == "" || strings.TrimSpace(it.Container) == "" {
+				continue
 			}
-			containers := make(map[string]string)
-			for _, it := range all {
-				url := strings.TrimSpace(it.FeedURL)
-				if url == "" || strings.TrimSpace(it.Container) == "" {
+			if _, ok := containers[url]; !ok {
+				containers[url] = it.Container
+			}
+		}
+		settingsErr := a.updateSettings(func(s *settings) {
+			for i := range s.Feeds {
+				url := s.Feeds[i].URL
+				outcome, ok := outcomes[url]
+				if !ok {
 					continue
 				}
-				if _, ok := containers[url]; !ok {
-					containers[url] = it.Container
+				s.Feeds[i].ConsecutiveFailures = outcome.nextFailures(s.Feeds[i].ConsecutiveFailures)
+				if outcome.failed {
+					continue
 				}
+				s.Feeds[i].ETag = outcome.validator.etag
+				s.Feeds[i].LastModified = outcome.validator.lastModified
+				if container := strings.TrimSpace(containers[url]); container != "" {
+					s.Feeds[i].Container = container
+				}
+			}
+		})
+		cx.Post(func() {
+			a.setRSSBusy(false)
+			var reloadErr error
+			if settingsErr == nil {
+				reloadErr = a.reloadFeedsFromDisk()
+			}
+			failures := failedRSSFeedCount(outcomes)
+			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
+				msg := "RSS 轮询失败：" + firstErr.Error() + rssPersistenceParenthetical(settingsErr, reloadErr)
+				a.setFeedback(msg)
+				return
 			}
 			subscribed := make(map[string]bool, len(snapshot))
 			for _, f := range a.feedsSig.Get() {
@@ -224,42 +295,10 @@ func (a *app) syncRSS(auto bool) {
 			if failures > 0 {
 				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
 			}
-			if len(validators) == 0 {
-				a.setRSSBusy(false)
-				if !auto || added > 0 || failures > 0 {
-					a.setFeedback(msg)
-				}
-				return
+			msg += rssPersistenceSuffix(settingsErr, reloadErr)
+			if shouldReportRSSPoll(auto, settingsErr, reloadErr, added, failures) {
+				a.setFeedback(msg)
 			}
-			go func() {
-				err := a.updateSettings(func(s *settings) {
-					for i := range s.Feeds {
-						url := s.Feeds[i].URL
-						if v, ok := validators[url]; ok {
-							s.Feeds[i].ETag = v.etag
-							s.Feeds[i].LastModified = v.lastModified
-							if container := strings.TrimSpace(containers[url]); container != "" {
-								s.Feeds[i].Container = container
-							}
-						}
-					}
-				})
-				cx.Post(func() {
-					a.setRSSBusy(false)
-					persistFailed := false
-					if err != nil {
-						msg += "但校验器未持久化：" + err.Error()
-						persistFailed = true
-						_ = a.reloadFeedsFromDisk()
-					} else if rerr := a.reloadFeedsFromDisk(); rerr != nil {
-						msg += "但校验器未持久化：" + rerr.Error()
-						persistFailed = true
-					}
-					if !auto || persistFailed || added > 0 || failures > 0 {
-						a.setFeedback(msg)
-					}
-				})
-			}()
 		})
 	}()
 }

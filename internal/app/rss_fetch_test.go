@@ -46,12 +46,17 @@ func TestFetchRSSFeedsFetchesConcurrently(t *testing.T) {
 		snapshot[i] = feedSettings{URL: fmt.Sprintf("%s/feed/%d", srv.URL, i), Title: "Probe"}
 	}
 	adapter := &rss.RSS{HTTP: &http.Client{Timeout: 5 * time.Second}}
-	all, validators, failures, err := fetchRSSFeeds(adapter, snapshot)
-	if err != nil || failures != 0 {
-		t.Fatalf("fetchRSSFeeds err=%v failures=%d", err, failures)
+	all, outcomes, err := fetchRSSFeeds(adapter, snapshot)
+	if err != nil || len(outcomes) != 4 {
+		t.Fatalf("fetchRSSFeeds err=%v outcomes=%v", err, outcomes)
 	}
-	if len(all) != 4 || len(validators) != 4 {
-		t.Fatalf("items=%d validators=%d, want 4/4", len(all), len(validators))
+	for url, outcome := range outcomes {
+		if outcome.failed {
+			t.Fatalf("feed %s failed", url)
+		}
+	}
+	if len(all) != 4 {
+		t.Fatalf("items=%d, want 4", len(all))
 	}
 	if peak.Load() < 2 {
 		t.Fatalf("peak concurrent fetches = %d, want >= 2", peak.Load())
@@ -77,17 +82,20 @@ func TestFetchRSSFeedsAggregatesInFeedOrder(t *testing.T) {
 		{URL: srv.URL + "/c", Title: "C"},
 	}
 	adapter := &rss.RSS{HTTP: &http.Client{Timeout: 5 * time.Second}}
-	all, validators, failures, firstErr := fetchRSSFeeds(adapter, snapshot)
-	if failures != 1 || firstErr == nil {
-		t.Fatalf("failures=%d firstErr=%v, want 1/non-nil", failures, firstErr)
+	all, outcomes, firstErr := fetchRSSFeeds(adapter, snapshot)
+	if len(outcomes) != 3 || !outcomes[snapshot[1].URL].failed || firstErr == nil {
+		t.Fatalf("outcomes=%v firstErr=%v, want b failed/non-nil", outcomes, firstErr)
 	}
 	if len(all) != 2 || all[0].ExternalID != "a" || all[1].ExternalID != "c" {
 		t.Fatalf("items = %+v, want a then c", all)
 	}
-	if len(validators) != 2 || validators[snapshot[0].URL].etag != `"/a"` || validators[snapshot[2].URL].etag != `"/c"` {
-		t.Fatalf("validators = %+v", validators)
+	if outcomes[snapshot[0].URL].failed || outcomes[snapshot[2].URL].failed {
+		t.Fatalf("healthy feeds marked failed: %v", outcomes)
 	}
-	if _, ok := validators[snapshot[1].URL]; ok {
-		t.Fatal("failed feed should not record a validator")
+	if outcomes[snapshot[0].URL].validator.etag != `"/a"` || outcomes[snapshot[2].URL].validator.etag != `"/c"` {
+		t.Fatalf("outcomes = %+v, want validators for a and c", outcomes)
+	}
+	if outcomes[snapshot[1].URL].validator != (feedValidators{}) {
+		t.Fatalf("failed feed recorded validator: %+v", outcomes[snapshot[1].URL])
 	}
 }

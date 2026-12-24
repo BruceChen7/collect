@@ -224,7 +224,7 @@ func (a *app) settingsDialogProps() settingsui.Props {
 			Feeds: func() []settingsui.FeedRow {
 				var rows []settingsui.FeedRow
 				for _, f := range a.feedsSig.Get() {
-					rows = append(rows, settingsui.FeedRow{URL: f.URL, Title: f.Title})
+					rows = append(rows, settingsui.FeedRow{URL: f.URL, Title: f.Title, ConsecutiveFailures: f.ConsecutiveFailures})
 				}
 				return rows
 			},

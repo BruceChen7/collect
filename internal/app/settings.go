@@ -15,11 +15,12 @@ import (
 )
 
 type feedSettings struct {
-	URL          string `json:"url"`
-	Title        string `json:"title,omitempty"`
-	Container    string `json:"container,omitempty"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
+	URL                 string `json:"url"`
+	Title               string `json:"title,omitempty"`
+	Container           string `json:"container,omitempty"`
+	ETag                string `json:"etag,omitempty"`
+	LastModified        string `json:"last_modified,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures,omitempty"`
 }
 
 type youtubePlaylistSetting struct {
