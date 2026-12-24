@@ -104,14 +104,38 @@ func rssOPMLButtons(cx *core.Scope, pg page) []core.Node {
 	return []core.Node{importBtn, exportBtn}
 }
 
-func rssFeedFailureText(failures int) string {
-	if failures <= 0 {
+type rssFeedState uint8
+
+const (
+	rssFeedHealthy rssFeedState = iota
+	rssFeedFailingOnce
+	rssFeedRepeatedFailure
+)
+
+func rssFeedStateOf(failures int) rssFeedState {
+	switch {
+	case failures <= 0:
+		return rssFeedHealthy
+	case failures == 1:
+		return rssFeedFailingOnce
+	default:
+		return rssFeedRepeatedFailure
+	}
+}
+
+func (s rssFeedState) failed() bool {
+	return s != rssFeedHealthy
+}
+
+func (s rssFeedState) failureText(failures int) string {
+	switch s {
+	case rssFeedFailingOnce:
+		return "更新失败 1 次，稍后重试"
+	case rssFeedRepeatedFailure:
+		return fmt.Sprintf("连续失败 %d 次", failures)
+	default:
 		return ""
 	}
-	if failures == 1 {
-		return "更新失败 1 次，稍后重试"
-	}
-	return fmt.Sprintf("连续失败 %d 次", failures)
 }
 
 func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, idx int) core.Node {
@@ -133,10 +157,11 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 		}
 		return f.URL
 	}
+	state := func() rssFeedState { return rssFeedStateOf(item().ConsecutiveFailures) }
 	title := pg.textf(titleFn, titleSize, core.FontWeightSemibold, colors.Text)
 	title.MaxLines = 1
 	sub := core.Show{
-		When: func() bool { return item().ConsecutiveFailures == 0 },
+		When: func() bool { return !state().failed() },
 		Then: func(cx *core.Scope) core.Node {
 			t := pg.textf(func() string { return item().URL }, subSize, core.FontWeightNormal, ui.ColorsOf(cx).Muted)
 			t.MaxLines = 1
@@ -144,7 +169,7 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 		},
 		Else: func(cx *core.Scope) core.Node {
 			c := ui.ColorsOf(cx)
-			status := pg.textf(func() string { return rssFeedFailureText(item().ConsecutiveFailures) }, statusSize, core.FontWeightSemibold, c.Danger)
+			status := pg.textf(func() string { return state().failureText(item().ConsecutiveFailures) }, statusSize, core.FontWeightSemibold, c.Danger)
 			status.MaxLines = 1
 			status.Style.FlexShrink = core.Shrink(1)
 			return row(core.Style{AlignItems: core.AlignCenter, Gap: 4},
@@ -159,9 +184,9 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 	}
 	testID := fmt.Sprintf("deleteFeed-%d", idx)
 	del := core.Show{
-		When: func() bool { return item().ConsecutiveFailures > 0 },
+		When: func() bool { return state().failed() },
 		Then: func(cx *core.Scope) core.Node {
-			return pg.rssRemoveButton(cx, func() string { return "删除 " + titleFn() }, testID, func() { pg.p.RSS.OnDelete(item().URL) })
+			return pg.rssRemoveButton(cx, func() string { return "移除 " + titleFn() }, testID, func() { pg.p.RSS.OnDelete(item().URL) })
 		},
 		Else: func(*core.Scope) core.Node {
 			return pg.iconButton(ui.IconButton{

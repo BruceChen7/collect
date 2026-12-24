@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,47 @@ func waitSettingsFeedFailures(t *testing.T, app *nsgotest.App, path, url string,
 	})
 }
 
+func TestRSSPollFeedbackHelpers(t *testing.T) {
+	settingsErr := errors.New("save failed")
+	reloadErr := errors.New("reload failed")
+	if got := rssPersistenceSuffix(nil, nil); got != "" {
+		t.Fatalf("suffix without errors = %q, want empty", got)
+	}
+	if got, want := rssPersistenceSuffix(settingsErr, nil), "但订阅状态未持久化：save failed"; got != want {
+		t.Fatalf("suffix with settings error = %q, want %q", got, want)
+	}
+	if got, want := rssPersistenceSuffix(nil, reloadErr), "但订阅列表未刷新：reload failed"; got != want {
+		t.Fatalf("suffix with reload error = %q, want %q", got, want)
+	}
+	if got, want := rssPersistenceSuffix(settingsErr, reloadErr), "但订阅状态未持久化：save failed"; got != want {
+		t.Fatalf("suffix with both errors = %q, want %q", got, want)
+	}
+	if got, want := rssPersistenceParenthetical(settingsErr, reloadErr), "（订阅状态未持久化：save failed）（订阅列表未刷新：reload failed）"; got != want {
+		t.Fatalf("parenthetical with both errors = %q, want %q", got, want)
+	}
+	checks := []struct {
+		name        string
+		auto        bool
+		settingsErr error
+		reloadErr   error
+		added       int
+		failures    int
+		want        bool
+	}{
+		{name: "manual quiet", auto: false, want: true},
+		{name: "auto quiet", auto: true, want: false},
+		{name: "auto added", auto: true, added: 1, want: true},
+		{name: "auto failures", auto: true, failures: 1, want: true},
+		{name: "auto settings error", auto: true, settingsErr: settingsErr, want: true},
+		{name: "auto reload error", auto: true, reloadErr: reloadErr, want: true},
+	}
+	for _, tc := range checks {
+		if got := shouldReportRSSPoll(tc.auto, tc.settingsErr, tc.reloadErr, tc.added, tc.failures); got != tc.want {
+			t.Fatalf("%s: shouldReportRSSPoll = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestRSSFailureCountPersistsAndResets(t *testing.T) {
 	var failBad atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,19 +100,11 @@ func TestRSSFailureCountPersistsAndResets(t *testing.T) {
 	defer srv.Close()
 
 	var dataDir string
-	root := func(cx *core.Scope) core.Node {
-		dataDir = cx.DataDir()
-		_ = os.MkdirAll(dataDir, 0o755)
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
-			Feeds: []feedSettings{
-				{URL: srv.URL + "/good", Title: "Good Feed"},
-				{URL: srv.URL + "/bad", Title: "Bad Feed"},
-			},
-			FeedsSeeded: true,
-		})
-		return Root(cx)
+	feeds := []feedSettings{
+		{URL: srv.URL + "/good", Title: "Good Feed"},
+		{URL: srv.URL + "/bad", Title: "Bad Feed"},
 	}
-	app := nsgotest.Start(t, root,
+	app := nsgotest.Start(t, rssFixtureRoot(feeds, &dataDir),
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
@@ -137,16 +171,8 @@ func TestRSSAllFailedPersistsFailureAndRemoveDeletesFeed(t *testing.T) {
 	defer srv.Close()
 
 	var dataDir string
-	root := func(cx *core.Scope) core.Node {
-		dataDir = cx.DataDir()
-		_ = os.MkdirAll(dataDir, 0o755)
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
-			Feeds:       []feedSettings{{URL: srv.URL, Title: "Broken Feed"}},
-			FeedsSeeded: true,
-		})
-		return Root(cx)
-	}
-	app := nsgotest.Start(t, root,
+	feeds := []feedSettings{{URL: srv.URL, Title: "Broken Feed"}}
+	app := nsgotest.Start(t, rssFixtureRoot(feeds, &dataDir),
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
@@ -172,15 +198,26 @@ func TestRSSAllFailedPersistsFailureAndRemoveDeletesFeed(t *testing.T) {
 	})
 }
 
-func rssFailureFixtureRoot(feeds []feedSettings) func(*core.Scope) core.Node {
+func rssFixtureRoot(feeds []feedSettings, dataDir *string) func(*core.Scope) core.Node {
 	return func(cx *core.Scope) core.Node {
-		dataDir := cx.DataDir()
-		_ = os.MkdirAll(dataDir, 0o755)
-		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+		if dataDir != nil {
+			*dataDir = cx.DataDir()
+		}
+		_ = os.MkdirAll(cx.DataDir(), 0o755)
+		_ = saveSettings(filepath.Join(cx.DataDir(), "settings.json"), settings{
 			Feeds:       feeds,
 			FeedsSeeded: true,
 		})
 		return Root(cx)
+	}
+}
+
+func rssScreenshotFeeds() []feedSettings {
+	return []feedSettings{
+		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
+		{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases", ConsecutiveFailures: 3},
+		{URL: "https://www.ruanyifeng.com/blog/atom.xml", Title: "阮一峰的网络日志", ConsecutiveFailures: 1},
+		{URL: "https://blog.cloudflare.com/rss/", Title: "Cloudflare Blog"},
 	}
 }
 
@@ -189,7 +226,7 @@ func TestRSSFailureStatusOnMobile(t *testing.T) {
 		{URL: "https://example.com/broken.xml", Title: "Broken Feed", ConsecutiveFailures: 3},
 		{URL: "https://example.com/healthy.xml", Title: "Healthy Feed"},
 	}
-	app := nsgotest.Start(t, rssFailureFixtureRoot(feeds), nsgotest.Size(390, 844))
+	app := nsgotest.Start(t, rssFixtureRoot(feeds, nil), nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
 	app.Press("id:settingsButton")
 	waitText(t, app, "设置")
@@ -213,14 +250,57 @@ func TestRSSFailureStatusOnMobile(t *testing.T) {
 	}
 }
 
-func TestScreenshotRSSFailureRows(t *testing.T) {
-	feeds := []feedSettings{
-		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
-		{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases", ConsecutiveFailures: 3},
-		{URL: "https://www.ruanyifeng.com/blog/atom.xml", Title: "阮一峰的网络日志", ConsecutiveFailures: 1},
-		{URL: "https://blog.cloudflare.com/rss/", Title: "Cloudflare Blog"},
+func breakSettingsPath(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
 	}
-	app := nsgotest.Start(t, rssFailureFixtureRoot(feeds),
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRSSSettingsPersistFailureReportsMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>Persist Feed</title><item><title>Persist Item</title><link>https://example.com/persist</link><guid>persist-1</guid><description>Body</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	app := nsgotest.Start(t, rssFixtureRoot([]feedSettings{{URL: srv.URL, Title: "Persist Feed"}}, &dataDir),
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	breakSettingsPath(t, settingsPath)
+
+	app.Press("id:syncRSSBtn")
+	waitText(t, app, "RSS 轮询完成：抓到 1 条，新增 1 条（无新内容时为 0）。但订阅状态未持久化：read "+settingsPath+": is a directory")
+}
+
+func TestRSSAllFailedPersistFailureReportsMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var dataDir string
+	app := nsgotest.Start(t, rssFixtureRoot([]feedSettings{{URL: srv.URL, Title: "Broken Feed"}}, &dataDir),
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	breakSettingsPath(t, settingsPath)
+
+	app.Press("id:syncRSSBtn")
+	waitText(t, app, "RSS 轮询失败：rss "+srv.URL+": 500 Internal Server Error（订阅状态未持久化：read "+settingsPath+": is a directory）")
+}
+
+func TestScreenshotRSSFailureRows(t *testing.T) {
+	app := nsgotest.Start(t, rssFixtureRoot(rssScreenshotFeeds(), nil),
 		nsgotest.Size(1240, 800),
 		nsgotest.Idiom(core.IdiomDesktop),
 	)
@@ -232,13 +312,7 @@ func TestScreenshotRSSFailureRows(t *testing.T) {
 }
 
 func TestScreenshotMobileRSSFailureRows(t *testing.T) {
-	feeds := []feedSettings{
-		{URL: "https://hnrss.org/frontpage", Title: "Hacker News"},
-		{URL: "https://github.com/nsgo-dev/nsgo/releases.atom", Title: "NSGo Releases", ConsecutiveFailures: 3},
-		{URL: "https://www.ruanyifeng.com/blog/atom.xml", Title: "阮一峰的网络日志", ConsecutiveFailures: 1},
-		{URL: "https://blog.cloudflare.com/rss/", Title: "Cloudflare Blog"},
-	}
-	app := nsgotest.Start(t, rssFailureFixtureRoot(feeds), nsgotest.Size(390, 844))
+	app := nsgotest.Start(t, rssFixtureRoot(rssScreenshotFeeds(), nil), nsgotest.Size(390, 844))
 	waitText(t, app, "收件箱")
 	app.Press("id:settingsButton")
 	waitText(t, app, "设置")

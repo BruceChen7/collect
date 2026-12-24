@@ -13,13 +13,15 @@ import (
 )
 
 const (
-	desktopDialogRadius  core.Points = 14
-	desktopCardRadius    core.Points = 12
-	mobileCardRadius     core.Points = 16
-	desktopControlHeight core.Points = 32
-	mobileControlHeight  core.Points = 44
-	desktopControlRadius core.Points = 8
-	mobileControlRadius  core.Points = 12
+	desktopDialogRadius     core.Points = 14
+	desktopCardRadius       core.Points = 12
+	mobileCardRadius        core.Points = 16
+	desktopControlHeight    core.Points = 32
+	mobileControlHeight     core.Points = 44
+	desktopControlRadius    core.Points = 8
+	mobileControlRadius     core.Points = 12
+	desktopTextActionHeight core.Points = 20
+	mobileTextActionHeight  core.Points = 32
 )
 
 type page struct {
@@ -52,27 +54,30 @@ func (pg page) button(b ui.Button) ui.Button {
 	return b
 }
 
-func (pg page) dangerTextButton(cx *core.Scope, b ui.Button) ui.Button {
+func (pg page) ghostDangerButton(cx *core.Scope, b ui.Button) ui.Button {
 	b.Variant = ui.ButtonGhost
 	b.TextStyle = b.TextStyle.Merge(core.Style{Color: ui.ColorsOf(cx).Danger()})
-	return pg.button(b)
+	return b
+}
+
+func (pg page) dangerTextButton(cx *core.Scope, b ui.Button) ui.Button {
+	return pg.button(pg.ghostDangerButton(cx, b))
 }
 
 func (pg page) rssRemoveButton(cx *core.Scope, label func() string, testID string, onPress func()) ui.Button {
-	b := ui.Button{
+	b := pg.ghostDangerButton(cx, ui.Button{
 		Text:      "移除",
 		LabelFunc: label,
-		Variant:   ui.ButtonGhost,
 		TestID:    testID,
 		OnPress:   onPress,
-	}
-	b.TextStyle = b.TextStyle.Merge(core.Style{Color: ui.ColorsOf(cx).Danger(), FontWeight: core.FontWeightSemibold})
+	})
+	b.TextStyle = b.TextStyle.Merge(core.Style{FontWeight: core.FontWeightSemibold})
 	if pg.compact {
-		b.Style = core.Style{Height: core.Pt(32), Padding: core.Symmetric(0, 8), AlignSelf: core.AlignStart, CornerRadius: 8}
+		b.Style = core.Style{Height: core.Pt(mobileTextActionHeight), Padding: core.Symmetric(0, 8), AlignSelf: core.AlignStart, CornerRadius: mobileControlRadius}
 		b.TextStyle = b.TextStyle.Merge(core.Style{FontSize: 13})
 		return b
 	}
-	b.Style = core.Style{Height: core.Pt(20), Padding: core.Symmetric(0, 6), AlignSelf: core.AlignStart, CornerRadius: 8}
+	b.Style = core.Style{Height: core.Pt(desktopTextActionHeight), Padding: core.Symmetric(0, 6), AlignSelf: core.AlignStart, CornerRadius: desktopControlRadius}
 	b.TextStyle = b.TextStyle.Merge(core.Style{FontSize: 12})
 	return b
 }
