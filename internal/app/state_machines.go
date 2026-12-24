@@ -398,7 +398,7 @@ type listAnchor struct {
 	offset core.Points
 }
 
-func listAnchorFor(filtered []model.Item, key string, pos core.ListPosition, havePos bool) listAnchor {
+func listAnchorFor(filtered []*model.Item, key string, pos core.ListPosition, havePos bool) listAnchor {
 	if !havePos {
 		return listAnchor{phase: listAnchorNone}
 	}

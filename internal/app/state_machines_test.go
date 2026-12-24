@@ -226,18 +226,19 @@ func TestListAnchorAndRestore(t *testing.T) {
 		{ExternalID: "b"},
 		{ExternalID: "c"},
 	}
+	refs := []*model.Item{&items[0], &items[1], &items[2]}
 	key := items[1].Key()
-	pinned := listAnchorFor(items, key, core.ListPosition{Index: 1, Offset: 6}, true)
+	pinned := listAnchorFor(refs, key, core.ListPosition{Index: 1, Offset: 6}, true)
 	if pinned.phase != listAnchorPinned || pinned.key != key || pinned.row != 1 || pinned.offset != 6 {
 		t.Fatalf("pinned anchor = %+v", pinned)
 	}
-	if got := listAnchorFor(items, key, core.ListPosition{Index: 1}, false); got.phase != listAnchorNone {
+	if got := listAnchorFor(refs, key, core.ListPosition{Index: 1}, false); got.phase != listAnchorNone {
 		t.Fatalf("anchor without list position = %+v, want none", got)
 	}
-	if got := listAnchorFor(items, key, core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
+	if got := listAnchorFor(refs, key, core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
 		t.Fatalf("anchor below first visible row = %+v, want none", got)
 	}
-	if got := listAnchorFor(items, "missing", core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
+	if got := listAnchorFor(refs, "missing", core.ListPosition{Index: 0}, true); got.phase != listAnchorNone {
 		t.Fatalf("anchor for absent key = %+v, want none", got)
 	}
 

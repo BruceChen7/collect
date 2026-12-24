@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	rssEnrichWorkers = 4
+	rssEnrichWorkers = 1
 	rssEnrichBatch   = 30
 	rssEnrichTimeout = 15 * time.Second
 )

@@ -79,6 +79,7 @@ func waitStoredItem(t *testing.T, app *nsgotest.App, dataDir, key string, ok fun
 		defer st.Close()
 		for _, it := range st.Items() {
 			if it.Key() == key {
+				it = st.WithContent(it)
 				if ok(it) {
 					got = it
 					return true

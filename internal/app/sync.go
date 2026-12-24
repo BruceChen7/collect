@@ -75,9 +75,17 @@ type feedValidators struct {
 }
 
 const (
-	rssFetchWorkers = 8
+	rssFetchWorkers = 2
 	rssFeedTimeout  = 45 * time.Second
 )
+
+func newRSSFeedHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
+}
+
+var rssFeedHTTPClient = newRSSFeedHTTPClient()
 
 type rssFeedResult struct {
 	items     []model.Item
@@ -134,13 +142,14 @@ func shouldReportRSSPoll(auto bool, settingsErr, reloadErr error, added, failure
 	return !auto || settingsErr != nil || reloadErr != nil || added > 0 || failures > 0
 }
 
-func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]rssFeedOutcome, error) {
-	results := make([]rssFeedResult, len(snapshot))
-	jobs := make(chan int, len(snapshot))
-	for i := range snapshot {
-		jobs <- i
-	}
-	close(jobs)
+type rssIndexedResult struct {
+	index int
+	res   rssFeedResult
+}
+
+func fetchRSSFeedsEach(adapter *rss.RSS, snapshot []feedSettings, each func(index int, res rssFeedResult)) {
+	jobs := make(chan int)
+	results := make(chan rssIndexedResult)
 	workers := rssFetchWorkers
 	if workers > len(snapshot) {
 		workers = len(snapshot)
@@ -155,17 +164,36 @@ func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map
 				ctx, cancel := context.WithTimeout(context.Background(), rssFeedTimeout)
 				items, err := adapter.Fetch(ctx, &state)
 				cancel()
-				if err != nil {
-					results[i].err = err
-					continue
+				res := rssFeedResult{err: err}
+				if err == nil {
+					res.items = items
+					res.validator = feedValidators{etag: state.ETag, lastModified: state.LastModified}
+					res.ok = true
 				}
-				results[i].items = items
-				results[i].validator = feedValidators{etag: state.ETag, lastModified: state.LastModified}
-				results[i].ok = true
+				results <- rssIndexedResult{index: i, res: res}
 			}
 		}()
 	}
-	wg.Wait()
+	go func() {
+		for i := range snapshot {
+			jobs <- i
+		}
+		close(jobs)
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	for r := range results {
+		each(r.index, r.res)
+	}
+}
+
+func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]rssFeedOutcome, error) {
+	results := make([]rssFeedResult, len(snapshot))
+	fetchRSSFeedsEach(adapter, snapshot, func(index int, res rssFeedResult) {
+		results[index] = res
+	})
 	var all []model.Item
 	outcomes := make(map[string]rssFeedOutcome, len(snapshot))
 	var firstErr error
@@ -235,18 +263,37 @@ func (a *app) syncRSS(auto bool) {
 	}
 	cx := a.cx
 	go func() {
-		adapter := &rss.RSS{HTTP: &http.Client{Timeout: 30 * time.Second}}
-		all, outcomes, firstErr := fetchRSSFeeds(adapter, snapshot)
+		adapter := &rss.RSS{HTTP: rssFeedHTTPClient}
+		outcomes := make(map[string]rssFeedOutcome, len(snapshot))
 		containers := make(map[string]string)
-		for _, it := range all {
-			url := strings.TrimSpace(it.FeedURL)
-			if url == "" || strings.TrimSpace(it.Container) == "" {
-				continue
+		var firstErr error
+		fetched, kept, added := 0, 0, 0
+		fetchRSSFeedsEach(adapter, snapshot, func(index int, res rssFeedResult) {
+			url := snapshot[index].URL
+			if !res.ok {
+				outcomes[url] = rssFeedOutcome{failed: true}
+				if firstErr == nil {
+					firstErr = res.err
+				}
+				return
 			}
-			if _, ok := containers[url]; !ok {
-				containers[url] = it.Container
+			outcomes[url] = rssFeedOutcome{validator: res.validator}
+			fetched += len(res.items)
+			for _, it := range res.items {
+				if strings.TrimSpace(it.Container) != "" {
+					if feedURL := strings.TrimSpace(it.FeedURL); feedURL != "" {
+						if _, ok := containers[feedURL]; !ok {
+							containers[feedURL] = it.Container
+						}
+					}
+					break
+				}
 			}
-		}
+			keptItems, addedItems := a.commitRSSFeedItems(res.items)
+			kept += keptItems
+			added += addedItems
+		})
+		rssFeedHTTPClient.CloseIdleConnections()
 		settingsErr := a.updateSettings(func(s *settings) {
 			for i := range s.Feeds {
 				url := s.Feeds[i].URL
@@ -272,26 +319,14 @@ func (a *app) syncRSS(auto bool) {
 				reloadErr = a.reloadFeedsFromDisk()
 			}
 			failures := failedRSSFeedCount(outcomes)
-			if len(all) == 0 && failures == len(snapshot) && firstErr != nil {
+			if fetched == 0 && failures == len(snapshot) && firstErr != nil {
 				msg := "RSS 轮询失败：" + firstErr.Error() + rssPersistenceParenthetical(settingsErr, reloadErr)
 				a.setFeedback(msg)
 				return
 			}
-			subscribed := make(map[string]bool, len(snapshot))
-			for _, f := range a.feedsSig.Get() {
-				subscribed[f.URL] = true
-			}
-			kept := all[:0]
-			for _, it := range all {
-				if it.FeedURL == "" || subscribed[it.FeedURL] {
-					kept = append(kept, it)
-				}
-			}
-			all = kept
-			added := a.st.Upsert(all)
 			a.refresh()
 			a.startRSSEnrichment()
-			msg := fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", len(all), added)
+			msg := fmt.Sprintf("RSS 轮询完成：抓到 %d 条，新增 %d 条（无新内容时为 0）。", kept, added)
 			if failures > 0 {
 				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
 			}
@@ -301,6 +336,29 @@ func (a *app) syncRSS(auto bool) {
 			}
 		})
 	}()
+}
+
+func (a *app) commitRSSFeedItems(items []model.Item) (kept, added int) {
+	if len(items) == 0 {
+		return 0, 0
+	}
+	type result struct{ kept, added int }
+	done := make(chan result, 1)
+	a.cx.Post(func() {
+		subscribed := make(map[string]bool, len(a.feedsSig.Get()))
+		for _, f := range a.feedsSig.Get() {
+			subscribed[f.URL] = true
+		}
+		filtered := items[:0]
+		for _, it := range items {
+			if it.FeedURL == "" || subscribed[it.FeedURL] {
+				filtered = append(filtered, it)
+			}
+		}
+		done <- result{kept: len(filtered), added: a.st.Upsert(filtered)}
+	})
+	r := <-done
+	return r.kept, r.added
 }
 
 func (a *app) syncTelegram() {

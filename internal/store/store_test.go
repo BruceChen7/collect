@@ -325,6 +325,69 @@ func TestLargeContentOffloadsToSideFile(t *testing.T) {
 	}
 }
 
+func TestOpenTrimsOffloadedMetadataWithoutRewritingContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullBody := strings.Repeat("完整正文内容", 200)
+	it := sample("legacy", time.Unix(100, 0))
+	it.Body = fullBody
+	s.Upsert([]model.Item{it})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []model.Item
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !items[0].Offloaded {
+		t.Fatalf("saved item not offloaded: %+v", items)
+	}
+	items[0].Body = strings.Repeat("m", inlineContentLimit+512)
+	if err := saveItemsFile(path, items); err != nil {
+		t.Fatal(err)
+	}
+	relContent, err := filepath.Rel(dir, s.contentPath(it.Key()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFile, err := os.ReadFile(filepath.Join(dir, relContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reopened.Items()[0]
+	if len(got.Body) > inlineContentLimit {
+		t.Fatalf("metadata body = %d bytes, want <= %d", len(got.Body), inlineContentLimit)
+	}
+	content, ok := reopened.Content(got.Key())
+	if !ok || content.Body != fullBody {
+		t.Fatalf("content body lost: ok=%v len=%d want %d", ok, len(content.Body), len(fullBody))
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	afterFile, err := os.ReadFile(filepath.Join(dir, relContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(beforeFile, afterFile) {
+		t.Fatal("opening trimmed metadata rewrote offloaded content file")
+	}
+}
+
 func TestOpenMigratesLegacyInlineContent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "items.json")

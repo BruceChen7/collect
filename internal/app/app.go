@@ -98,7 +98,7 @@ type app struct {
 	searchRef           *core.Ref
 	listRef             *core.Ref
 	compact             *core.Memo[bool]
-	filtered            *core.Memo[[]model.Item]
+	filtered            *core.Memo[[]*model.Item]
 	selected            *core.Memo[*model.Item]
 
 	feedsSig      *core.Signal[[]feedSettings]
@@ -241,9 +241,9 @@ func Root(cx *core.Scope) core.Node {
 		w := cx.Env().Window().Width
 		return w > 0 && w < 760
 	})
-	a.filtered = core.NewMemoFunc(cx, func() []model.Item {
-		return filterItems(a.items.Get(), a.chip.Get(), a.search.Get().query)
-	}, func(_, _ []model.Item) bool { return false })
+	a.filtered = core.NewMemoFunc(cx, func() []*model.Item {
+		return filterItemRefs(a.items.Get(), a.chip.Get(), a.search.Get().query)
+	}, func(_, _ []*model.Item) bool { return false })
 	a.selected = core.NewMemoFunc(cx, func() *model.Item {
 		key := a.selection.Get().key
 		for _, it := range a.items.Get() {
@@ -253,7 +253,7 @@ func Root(cx *core.Scope) core.Node {
 			}
 		}
 		if vis := a.filtered.Get(); len(vis) > 0 {
-			cp := a.st.WithContent(vis[0])
+			cp := a.st.WithContent(*vis[0])
 			return &cp
 		}
 		return nil
@@ -325,6 +325,18 @@ func Root(cx *core.Scope) core.Node {
 }
 
 func filterItems(items []model.Item, chip chipFilter, query string) []model.Item {
+	refs := filterItemRefs(items, chip, query)
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]model.Item, len(refs))
+	for i, ref := range refs {
+		out[i] = *ref
+	}
+	return out
+}
+
+func filterItemRefs(items []model.Item, chip chipFilter, query string) []*model.Item {
 	q := strings.ToLower(strings.TrimSpace(query))
 	unicodeFold := false
 	for _, r := range q {
@@ -337,8 +349,9 @@ func filterItems(items []model.Item, chip chipFilter, query string) []model.Item
 	if q == "" {
 		capHint = len(items)
 	}
-	out := make([]model.Item, 0, capHint)
-	for _, it := range items {
+	out := make([]*model.Item, 0, capHint)
+	for i := range items {
+		it := &items[i]
 		switch chip {
 		case chipUnread:
 			if !it.Unread {
@@ -349,7 +362,7 @@ func filterItems(items []model.Item, chip chipFilter, query string) []model.Item
 				continue
 			}
 		}
-		if q != "" && !itemMatchesQuery(it, q, unicodeFold) {
+		if q != "" && !itemMatchesQuery(*it, q, unicodeFold) {
 			continue
 		}
 		out = append(out, it)

@@ -83,7 +83,7 @@ func (a *app) listProps() listui.Props {
 		SearchRef:  a.searchRef,
 		ListRef:    a.listRef,
 		SetEditing: a.setEditing,
-		Filtered:   func() []model.Item { return a.filtered.Get() },
+		Filtered:   func() []*model.Item { return a.filtered.Get() },
 		Count: func(chip string) int {
 			switch chip {
 			case "unread":

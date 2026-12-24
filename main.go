@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	// 全量条目正文常驻堆（当前 ~190MB），默认 GOGC=100 会把堆撑到 2x live。
-	debug.SetGCPercent(50)
+	// 全量条目元数据常驻堆；收紧 GC 目标，避免大同步后堆长期停在高位。
+	debug.SetGCPercent(25)
 	nsgo.Run(app.Root, nsgo.WindowSize(1240, 800))
 }
