@@ -4611,3 +4611,25 @@ func TestSelectingUnreadInLargeListKeepsRowsAtTop(t *testing.T) {
 		t.Fatalf("next unread row top = %v, want near the top of the list (blank space above)", y)
 	}
 }
+
+func TestDesktopSettingsCloseButtonSitsAboveScroll(t *testing.T) {
+	app := nsgotest.Start(t, Root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	app.Press("id:settingsButton")
+	waitText(t, app, "Raindrop Test token")
+	closeBtn := app.Find("id:closeSettings").Bounds()
+	scroll := app.Find("id:settingsScroll").Bounds()
+	if closeBtn.Origin.Y+closeBtn.Size.Height > scroll.Origin.Y {
+		t.Fatalf("close button %v overlaps scroll content %v", closeBtn, scroll)
+	}
+	app.Press("id:settingsTab-rss")
+	waitText(t, app, "定时轮询")
+	if app.Find("id:closeSettings").Bounds() != closeBtn {
+		t.Fatal("close button should stay in the fixed pane header")
+	}
+	app.Press("id:closeSettings")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:settingsDialog") })
+}

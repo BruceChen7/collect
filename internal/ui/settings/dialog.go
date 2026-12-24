@@ -278,40 +278,37 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 			StyleFunc: func() core.Style {
 				return core.Style{
 					FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0),
-					Position: core.Relative, Background: ui.ColorsOf(cx).Background(),
+					Background: ui.ColorsOf(cx).Background(),
 				}
 			},
 			Children: []core.Node{
-				core.View{
-					Style: core.Style{Position: core.Absolute, Top: core.Pt(14), Right: core.Pt(14), ZIndex: 2},
-					Children: []core.Node{ui.IconButton{
-						Icon: lucide.X, Label: "关闭设置", TestID: "closeSettings", OnPress: p.OnClose,
-					}},
-				},
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					return desktopPaneHeader(cx, pg, resolvePane(p.Pane(), false))
+				}),
 				ui.ScrollView{
 					TestID: "settingsScroll",
 					Style:  core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)},
 					ContentStyle: core.Style{
-						Padding: core.Symmetric(22, 26),
+						Padding: core.Edges{Top: 18, Right: 26, Bottom: 22, Left: 26},
 					},
 					Children: []core.Node{
 						core.Show{When: func() bool { return pane() == PaneRaindrop }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceRaindrop, 38), "Raindrop", raindropDesc, PaneRaindrop, raindropBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneRaindrop, raindropBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneTelegram }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceTelegram, 38), "Telegram", telegramDesc, PaneTelegram, telegramBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneTelegram, telegramBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneYouTube }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceYouTube, 38), "YouTube", youtubeDesc, PaneYouTube, youtubeBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneYouTube, youtubeBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneRSS }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, kit.SourceTile(cx, model.SourceRSS, 38), "RSS 订阅", rssDesc, PaneRSS, rssBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneRSS, rssBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneUpdate }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, iconTile(cx, lucide.RefreshCw, 38), "更新", updateDesc, PaneUpdate, updateBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneUpdate, updateBody(cx, pg))
 						}},
 						core.Show{When: func() bool { return pane() == PaneSync }, Then: func(cx *core.Scope) core.Node {
-							return desktopPane(cx, pg, iconTile(cx, lucide.Cloud, 38), "多端同步", syncDesc, PaneSync, syncBody(cx, pg))
+							return desktopPaneBody(cx, pg, PaneSync, syncBody(cx, pg))
 						}},
 					},
 				},
@@ -320,9 +317,47 @@ func desktopShell(cx *core.Scope, p Props) core.Node {
 	)
 }
 
-func desktopPane(cx *core.Scope, pg page, tile core.Node, title, desc, pane string, body core.Node) core.Node {
+func desktopPaneHeader(cx *core.Scope, pg page, pane string) core.Node {
+	var tile core.Node
+	var title, desc string
+	switch pane {
+	case PaneRaindrop:
+		tile, title, desc = kit.SourceTile(cx, model.SourceRaindrop, 38), "Raindrop", raindropDesc
+	case PaneTelegram:
+		tile, title, desc = kit.SourceTile(cx, model.SourceTelegram, 38), "Telegram", telegramDesc
+	case PaneYouTube:
+		tile, title, desc = kit.SourceTile(cx, model.SourceYouTube, 38), "YouTube", youtubeDesc
+	case PaneRSS:
+		tile, title, desc = kit.SourceTile(cx, model.SourceRSS, 38), "RSS 订阅", rssDesc
+	case PaneUpdate:
+		tile, title, desc = iconTile(cx, lucide.RefreshCw, 38), "更新", updateDesc
+	case PaneSync:
+		tile, title, desc = iconTile(cx, lucide.Cloud, 38), "多端同步", syncDesc
+	}
+	children := []core.Node{}
+	if tile != nil {
+		children = append(children,
+			core.View{
+				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8}},
+				Children: []core.Node{
+					paneHead(cx, tile, title, desc),
+				},
+			},
+		)
+	} else {
+		children = append(children, spacer())
+	}
+	children = append(children, ui.IconButton{
+		Icon: lucide.X, Label: "关闭设置", TestID: "closeSettings", OnPress: pg.p.OnClose,
+	})
+	return row(core.Style{
+		AlignItems: core.AlignStart, Gap: 8,
+		Padding: core.Edges{Top: 14, Right: 16, Left: 26},
+	}, children...)
+}
+
+func desktopPaneBody(cx *core.Scope, pg page, pane string, body core.Node) core.Node {
 	return col(core.Style{Gap: 18},
-		paneHead(cx, tile, title, desc),
 		paneMessage(cx, pg, pane),
 		body,
 	)
@@ -333,7 +368,7 @@ func paneHead(cx *core.Scope, tile core.Node, title, desc string) core.Node {
 	descText := kit.Txt(cx, desc, 12.5, core.FontWeightNormal, colors.Muted)
 	descText.Style.LineHeight = 18
 	descText.Style.MaxWidth = core.Pt(430)
-	return row(core.Style{AlignItems: core.AlignCenter, Gap: 13, Padding: core.Edges{Right: 36}},
+	return row(core.Style{AlignItems: core.AlignCenter, Gap: 13},
 		tile,
 		col(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 3},
 			kit.Txt(cx, title, 20, core.FontWeightBold, colors.Text),
