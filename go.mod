@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	codeberg.org/readeck/go-readability/v2 v2.1.3
+	github.com/go-shiori/dom v0.0.0-20230515143342-73569d674e1c
 	github.com/gotd/td v0.180.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/nsgo-dev/nsgo v0.7.0
@@ -31,7 +32,6 @@ require (
 	github.com/go-faster/jx v1.2.0 // indirect
 	github.com/go-faster/xor v1.0.0 // indirect
 	github.com/go-faster/yaml v0.4.6 // indirect
-	github.com/go-shiori/dom v0.0.0-20230515143342-73569d674e1c // indirect
 	github.com/gogs/chardet v0.0.0-20211120154057-b7413eaefb8f // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect

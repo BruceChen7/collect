@@ -10,10 +10,12 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"codeberg.org/readeck/go-readability/v2"
+	"github.com/go-shiori/dom"
 	"golang.org/x/net/html"
 
 	"collect/internal/model"
@@ -160,6 +162,100 @@ func lineTextBlocks(text string) string {
 	return strings.Join(blocks, "\n\n")
 }
 
+func pruneHiddenElements(root *html.Node) {
+	for c := root.FirstChild; c != nil; {
+		next := c.NextSibling
+		if c.Type == html.ElementNode && isHiddenElement(c) {
+			root.RemoveChild(c)
+		} else {
+			pruneHiddenElements(c)
+		}
+		c = next
+	}
+}
+
+func isHiddenElement(n *html.Node) bool {
+	var styleRaw string
+	for _, a := range n.Attr {
+		switch strings.ToLower(a.Key) {
+		case "hidden":
+			return true
+		case "style":
+			styleRaw = a.Val
+		}
+	}
+	if styleRaw == "" {
+		return false
+	}
+	style := parseInlineStyle(styleRaw)
+	if style["display"] == "none" {
+		return true
+	}
+	if visibility := style["visibility"]; visibility == "hidden" || visibility == "collapse" {
+		return true
+	}
+	return isClippedZeroBox(n, style)
+}
+
+func parseInlineStyle(raw string) map[string]string {
+	out := map[string]string{}
+	for _, decl := range strings.Split(raw, ";") {
+		key, val, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		val = strings.ToLower(strings.TrimSpace(val))
+		val = strings.TrimSpace(strings.TrimSuffix(val, "!important"))
+		if key != "" {
+			out[key] = val
+		}
+	}
+	return out
+}
+
+var inlineNonReplacedElements = map[string]bool{
+	"a": true, "abbr": true, "b": true, "bdi": true, "bdo": true, "cite": true, "code": true,
+	"data": true, "dfn": true, "em": true, "i": true, "kbd": true, "mark": true, "q": true,
+	"s": true, "samp": true, "small": true, "span": true, "strong": true, "sub": true,
+	"sup": true, "time": true, "u": true, "var": true,
+}
+
+func isClippedZeroBox(n *html.Node, style map[string]string) bool {
+	if !isZeroCSSLength(style["width"]) || !isZeroCSSLength(style["height"]) {
+		return false
+	}
+	display := style["display"]
+	if inlineNonReplacedElements[strings.ToLower(n.Data)] && (display == "" || display == "inline") {
+		return false
+	}
+	clipped := func(v string) bool { return v == "hidden" || v == "clip" }
+	if clipped(style["overflow"]) {
+		return true
+	}
+	return clipped(style["overflow-x"]) && clipped(style["overflow-y"])
+}
+
+func isZeroCSSLength(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	i := 0
+	for i < len(raw) && ((raw[i] >= '0' && raw[i] <= '9') || raw[i] == '+' || raw[i] == '-' || raw[i] == '.') {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	n, err := strconv.ParseFloat(raw[:i], 64)
+	if err != nil || n != 0 {
+		return false
+	}
+	switch strings.TrimSpace(raw[i:]) {
+	case "", "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "vw", "vh", "vmin", "vmax", "ch", "ex":
+		return true
+	}
+	return false
+}
+
 func articleText(art readability.Article) string {
 	if blocks := nodeTextBlocks(art.Node); blocks != "" {
 		return blocks
@@ -275,7 +371,13 @@ func extractArticleContent(ctx context.Context, client *http.Client, rawURL stri
 			return ExtractedArticle{}, fmt.Errorf("article %s: unexpected content type %q", rawURL, ct)
 		}
 	}
-	art, err := readability.FromReader(io.LimitReader(resp.Body, 4<<20), u)
+	doc, err := dom.Parse(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return ExtractedArticle{}, err
+	}
+	pruneHiddenElements(doc)
+	parser := readability.NewParser()
+	art, err := parser.ParseAndMutate(doc, u)
 	if err != nil {
 		return ExtractedArticle{}, err
 	}

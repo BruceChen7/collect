@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"golang.org/x/net/html"
+
 	"collect/internal/model"
 )
 
@@ -154,6 +156,75 @@ func TestArticleExtractorExtractsParagraphs(t *testing.T) {
 	}
 	if !strings.Contains(article.HTML, `referrerpolicy="no-referrer"`) {
 		t.Fatalf("extracted HTML missing image referrer policy: %q", article.HTML)
+	}
+}
+
+func TestPruneHiddenElements(t *testing.T) {
+	doc, err := html.Parse(strings.NewReader(
+		`<div><p>keep root</p>` +
+			`<div style="display: none"><p>drop display</p></div>` +
+			`<div style="visibility: hidden"><p>drop visibility hidden</p></div>` +
+			`<div style="visibility: collapse"><p>drop visibility collapse</p></div>` +
+			`<div hidden><p>drop hidden attr</p></div>` +
+			`<div style="width: 0px; height: 0; overflow: hidden !important"><p>drop zero box</p></div>` +
+			`<div style="width: 0em; height: 0%; overflow: clip"><p>drop unit zero</p></div>` +
+			`<div style="width: 0; height: 0; overflow-x: hidden; overflow-y: clip"><p>drop zero axes</p></div>` +
+			`<div style="DISPLAY: NONE; background: url(&quot;a;b&quot;)"><p>drop uppercase display</p></div>` +
+			`<span style="width: 0; height: 0; overflow: hidden">keep inline span</span>` +
+			`<span style="display: block; width: 0; height: 0; overflow: hidden"><p>drop block span</p></span>` +
+			`<div style="width: 0; height: 12px; overflow: hidden"><p>keep tall box</p></div>` +
+			`<div style="width: 12px; height: 0; overflow: hidden"><p>keep wide box</p></div>` +
+			`<div style="overflow: hidden"><p>keep sized box</p></div></div>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruneHiddenElements(doc)
+	want := "keep root\n\nkeep inline span\n\nkeep tall box\n\nkeep wide box\n\nkeep sized box"
+	if got := nodeTextBlocks(doc); got != want {
+		t.Fatalf("pruned text = %q, want %q", got, want)
+	}
+}
+
+func TestArticleExtractorDropsHiddenElements(t *testing.T) {
+	para := "This is a substantial article paragraph with enough words for readability to keep it in the main body. "
+	var page strings.Builder
+	page.WriteString(`<html><head><title>Story</title></head><body><div class="article"><h1>Story Heading</h1>`)
+	page.WriteString(`<div class="wx_img" style="width: 0; height: 0; overflow: hidden; font-size: 0; line-height: 0px;"> < img id="wx_img" src="https://example.com/logo.png" width="400" height="400"> </div>`)
+	for i := 0; i < 8; i++ {
+		fmt.Fprintf(&page, "<p>%s%d</p>", para, i)
+	}
+	page.WriteString(`<img src="/hero.png" alt="Hero"></div></body></html>`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, page.String())
+	}))
+	defer srv.Close()
+
+	extractor := &ArticleExtractor{HTTP: srv.Client(), AllowPrivateHosts: true}
+	article, err := extractor.ExtractArticle(context.Background(), srv.URL+"/post")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"wx_img", "< img", "logo.png"} {
+		if strings.Contains(article.Text, bad) {
+			t.Errorf("extraction text kept hidden %q: %q", bad, article.Text)
+		}
+	}
+	for _, bad := range []string{"wx_img", "logo.png"} {
+		if strings.Contains(article.HTML, bad) {
+			t.Errorf("extraction HTML kept hidden %q: %q", bad, article.HTML)
+		}
+	}
+	for _, want := range []string{"Story Heading", "substantial article paragraph"} {
+		if !strings.Contains(article.Text, want) {
+			t.Errorf("extraction text missing visible %q: %q", want, article.Text)
+		}
+		if !strings.Contains(article.HTML, want) {
+			t.Errorf("extraction HTML missing visible %q: %q", want, article.HTML)
+		}
+	}
+	if !strings.Contains(article.HTML, `src="`+srv.URL+`/hero.png"`) {
+		t.Errorf("extraction HTML missing visible image: %q", article.HTML)
 	}
 }
 
