@@ -311,3 +311,26 @@ func TestStoreFeedSyncSeedRecordApplyAndPersist(t *testing.T) {
 		t.Fatalf("ack all failed: err=%v pending=%+v", err, reopened.SyncPendingFeeds())
 	}
 }
+
+func TestStoreFeedHistoryCheckedPersists(t *testing.T) {
+	st, path := openTempStore(t)
+	if st.SyncFeedHistoryChecked() {
+		t.Fatal("new store should check feed history once")
+	}
+	if err := st.MarkSyncFeedHistoryChecked(); err != nil {
+		t.Fatal(err)
+	}
+	if !st.SyncFeedHistoryChecked() {
+		t.Fatal("history checked not set")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.SyncFeedHistoryChecked() {
+		t.Fatal("history checked did not persist")
+	}
+}

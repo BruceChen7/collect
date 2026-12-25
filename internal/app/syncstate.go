@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -299,6 +300,7 @@ func (a *app) syncStates(auto bool) {
 	if !auto {
 		a.setSyncFeedback("正在同步多端状态…")
 	}
+	feedSnapshot := feedSyncSeeds(a.feedsSig.Get())
 	cx := a.cx
 	go func() {
 		fail := func(err error) {
@@ -326,6 +328,32 @@ func (a *app) syncStates(auto bool) {
 		if err != nil {
 			fail(err)
 			return
+		}
+		if !a.st.SyncFeedHistoryChecked() {
+			allBatches, _, err := pullAllSyncBatches(ctx, client)
+			if err != nil {
+				fail(err)
+				return
+			}
+			ownSubs, err := ownFeedSubscriptions(deviceID, creds, allBatches)
+			if err != nil {
+				fail(err)
+				return
+			}
+			var stale []string
+			for url := range ownSubs {
+				if _, ok := feedSnapshot[url]; !ok {
+					stale = append(stale, url)
+				}
+			}
+			sort.Strings(stale)
+			for _, url := range stale {
+				a.st.RecordFeedUnsubscribe(url)
+			}
+			if err := a.st.MarkSyncFeedHistoryChecked(); err != nil {
+				fail(err)
+				return
+			}
 		}
 		var remoteOps []syncstate.Op
 		var remoteFeedOps []syncstate.FeedOp
@@ -401,6 +429,51 @@ type syncRunOutcome struct {
 }
 
 const syncBatchLimit = 200
+
+func pullAllSyncBatches(ctx context.Context, client *syncstate.Client) ([]syncstate.Batch, int64, error) {
+	var all []syncstate.Batch
+	after := int64(0)
+	for {
+		batches, next, err := client.Pull(ctx, after)
+		if err != nil {
+			return nil, after, err
+		}
+		all = append(all, batches...)
+		if next <= after {
+			return all, after, nil
+		}
+		after = next
+	}
+}
+
+func ownFeedSubscriptions(deviceID string, creds syncstate.Credentials, batches []syncstate.Batch) (map[string]bool, error) {
+	states := map[string]syncstate.FeedState{}
+	for _, b := range batches {
+		if b.DeviceID != deviceID {
+			continue
+		}
+		plain, err := syncstate.Decrypt(creds.EncKey, syncAAD(b.DeviceID, b.Seq), b.Nonce, b.Ciphertext)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errSyncKeyMismatch, err)
+		}
+		var payload syncstate.BatchPayload
+		if err := json.Unmarshal(plain, &payload); err != nil {
+			return nil, fmt.Errorf("远端数据格式无效：%w", err)
+		}
+		for _, op := range payload.FeedOps {
+			st := states[op.URL]
+			syncstate.ApplyFeedOp(&st, op)
+			states[op.URL] = st
+		}
+	}
+	subs := map[string]bool{}
+	for url, st := range states {
+		if st.Subscribed {
+			subs[url] = true
+		}
+	}
+	return subs, nil
+}
 
 func syncAAD(deviceID string, seq int64) string {
 	return fmt.Sprintf("%s|%d", deviceID, seq)
