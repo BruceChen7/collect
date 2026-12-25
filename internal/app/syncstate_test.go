@@ -415,6 +415,101 @@ func TestSyncViewStatusHelpers(t *testing.T) {
 	}
 }
 
+func TestSyncRepairsStaleOwnFeedSubscriptions(t *testing.T) {
+	key, err := syncstate.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := syncstate.Derive(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &fakeSyncWorker{authToken: creds.AuthToken}
+	worker.seedBatch(t, "my-device", 1, creds, syncstate.BatchPayload{FeedOps: []syncstate.FeedOp{
+		{URL: "https://old.example/feed.xml", Title: "Old Feed", Kind: syncstate.FeedSubscribe, At: 1000},
+		{URL: "https://kept.example/feed.xml", Title: "Kept Feed", Kind: syncstate.FeedSubscribe, At: 1001},
+	}})
+	srv := httptest.NewServer(worker)
+	defer srv.Close()
+
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			FeedsSeeded:   true,
+			SyncWorkerURL: srv.URL,
+			Feeds: []feedSettings{
+				{URL: "https://kept.example/feed.xml", Title: "Kept Feed"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		syncFile, err := json.Marshal(map[string]any{
+			"seeded":       true,
+			"bootstrapped": true,
+			"device_id":    "my-device",
+			"push_seq":     1,
+			"pull_cursor":  1,
+			"feed_seeded":  true,
+			"feed_states": map[string]any{
+				"https://kept.example/feed.xml": map[string]any{"subscribed": true, "title": "Kept Feed", "at": 1001},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "items.sync.json"), syncFile, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+		nsgotest.Secrets(map[string]string{"sync_key": key}),
+	)
+	waitText(t, app, "COLLECT")
+	openSyncPane(t, app)
+	app.WaitUntil(3*time.Second, func() bool { return app.Enabled("id:syncNow") })
+	app.Press("id:syncNow")
+	waitText(t, app, "多端同步完成。")
+	waitContainsText(t, app, "待推送 0 条")
+
+	foundUnsub := false
+	for _, b := range worker.posted() {
+		if b.DeviceID != "my-device" {
+			continue
+		}
+		payload := decryptBatch(t, creds, b)
+		for _, op := range payload.FeedOps {
+			if op.URL == "https://old.example/feed.xml" && op.Kind == syncstate.FeedUnsubscribe {
+				foundUnsub = true
+			}
+			if op.URL == "https://kept.example/feed.xml" && op.Kind == syncstate.FeedUnsubscribe {
+				t.Fatalf("kept feed should not be unsubscribed: %+v", payload.FeedOps)
+			}
+		}
+	}
+	if !foundUnsub {
+		t.Fatalf("posted batches missing stale feed unsubscribe: %+v", worker.posted())
+	}
+
+	app.WaitUntil(3*time.Second, func() bool {
+		raw, err := os.ReadFile(filepath.Join(dataDir, "items.sync.json"))
+		if err != nil {
+			return false
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return false
+		}
+		return stored["feed_history_checked"] == true
+	})
+}
+
 func TestSyncRSSFeedsPullApplyPushAndUnsubscribe(t *testing.T) {
 	key, err := syncstate.GenerateKey()
 	if err != nil {

@@ -12,17 +12,18 @@ import (
 )
 
 type syncData struct {
-	Seeded       bool                           `json:"seeded,omitempty"`
-	Bootstrapped bool                           `json:"bootstrapped,omitempty"`
-	DeviceID     string                         `json:"device_id,omitempty"`
-	PushSeq      int64                          `json:"push_seq,omitempty"`
-	PullCursor   int64                          `json:"pull_cursor,omitempty"`
-	LastSyncAt   time.Time                      `json:"last_sync_at,omitempty"`
-	States       map[string]syncstate.ItemState `json:"states,omitempty"`
-	Pending      []syncstate.Op                 `json:"pending,omitempty"`
-	FeedSeeded   bool                           `json:"feed_seeded,omitempty"`
-	FeedStates   map[string]syncstate.FeedState `json:"feed_states,omitempty"`
-	PendingFeeds []syncstate.FeedOp             `json:"pending_feeds,omitempty"`
+	Seeded             bool                           `json:"seeded,omitempty"`
+	Bootstrapped       bool                           `json:"bootstrapped,omitempty"`
+	DeviceID           string                         `json:"device_id,omitempty"`
+	PushSeq            int64                          `json:"push_seq,omitempty"`
+	PullCursor         int64                          `json:"pull_cursor,omitempty"`
+	LastSyncAt         time.Time                      `json:"last_sync_at,omitempty"`
+	States             map[string]syncstate.ItemState `json:"states,omitempty"`
+	Pending            []syncstate.Op                 `json:"pending,omitempty"`
+	FeedSeeded         bool                           `json:"feed_seeded,omitempty"`
+	FeedHistoryChecked bool                           `json:"feed_history_checked,omitempty"`
+	FeedStates         map[string]syncstate.FeedState `json:"feed_states,omitempty"`
+	PendingFeeds       []syncstate.FeedOp             `json:"pending_feeds,omitempty"`
 }
 
 func newSyncData() syncData {
@@ -365,6 +366,20 @@ func (s *Store) RecordFeedUnsubscribe(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recordFeedOpLocked(syncstate.FeedOp{URL: url, Kind: syncstate.FeedUnsubscribe, At: time.Now().UnixMilli()})
+}
+
+func (s *Store) SyncFeedHistoryChecked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncState.FeedHistoryChecked
+}
+
+func (s *Store) MarkSyncFeedHistoryChecked() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncState.FeedHistoryChecked = true
+	s.markDirtyLocked(dirtySync)
+	return nil
 }
 
 func (s *Store) SyncFeedStates() map[string]syncstate.FeedState {
