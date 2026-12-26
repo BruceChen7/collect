@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/net/html"
 
@@ -285,4 +286,15 @@ func longArticleHTML() string {
 		sb.WriteString("<p>" + para + "</p>")
 	}
 	return "<html><head><title>Story</title></head><body><article><h1>Story</h1>" + sb.String() + "</article></body></html>"
+}
+
+func TestArticleHTTPClientUsesBoundedKeepAlive(t *testing.T) {
+	client := clientForArticle(&http.Client{Timeout: 20 * time.Second}, false)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("article transport = %T, want *http.Transport", client.Transport)
+	}
+	if tr.DisableKeepAlives || tr.MaxIdleConns <= 0 || tr.MaxIdleConnsPerHost <= 0 || tr.MaxConnsPerHost <= 0 || tr.IdleConnTimeout <= 0 {
+		t.Fatalf("article transport is not a bounded keep-alive pool: %+v", tr)
+	}
 }

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,5 +99,41 @@ func TestFetchRSSFeedsAggregatesInFeedOrder(t *testing.T) {
 	}
 	if outcomes[snapshot[1].URL].validator != (feedValidators{}) {
 		t.Fatalf("failed feed recorded validator: %+v", outcomes[snapshot[1].URL])
+	}
+}
+
+func TestRSSFeedHTTPClientReusesBoundedConnections(t *testing.T) {
+	tr, ok := rssFeedHTTPClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("feed transport = %T, want *http.Transport", rssFeedHTTPClient.Transport)
+	}
+	if tr.DisableKeepAlives || tr.MaxIdleConns <= 0 || tr.MaxIdleConnsPerHost <= 0 || tr.MaxConnsPerHost <= 0 || tr.IdleConnTimeout <= 0 {
+		t.Fatalf("feed transport is not a bounded keep-alive pool: %+v", tr)
+	}
+
+	var mu sync.Mutex
+	var peers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		peers = append(peers, r.RemoteAddr)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>Pool</title><item><title>One</title><link>https://example.com/one</link><guid>one</guid><description>hello</description></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	client := newRSSFeedHTTPClient()
+	adapter := &rss.RSS{HTTP: client}
+	for i := 0; i < 2; i++ {
+		feed := &rss.Feed{URL: srv.URL + "/feed", Title: "Pool"}
+		if items, err := adapter.Fetch(context.Background(), feed); err != nil || len(items) != 1 {
+			t.Fatalf("fetch %d: items=%d err=%v", i, len(items), err)
+		}
+	}
+	mu.Lock()
+	got := append([]string(nil), peers...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != got[1] {
+		t.Fatalf("feed requests used peers %v, want one reused connection", got)
 	}
 }

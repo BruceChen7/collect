@@ -94,6 +94,9 @@ func (a *app) deleteFeed(feedURL string) {
 			s.Feeds = kept
 		})
 		if err == nil && removed {
+			a.rssSubMu.Lock()
+			delete(a.rssFeedSubs, feedURL)
+			a.rssSubMu.Unlock()
 			a.st.RecordFeedUnsubscribe(feedURL)
 		}
 		cx.Post(func() {
@@ -101,8 +104,11 @@ func (a *app) deleteFeed(feedURL string) {
 				a.setRSSFeedFeedback("删除订阅失败：" + err.Error())
 				return
 			}
-			rerr := a.reloadFeedsFromDisk()
-			if removed := a.st.DeleteRSSFeed(feedURL, feed.Title, feed.Container); removed > 0 {
+			a.rssSubMu.Lock()
+			rerr := a.reloadFeedsFromDiskLocked()
+			removedItems := a.st.DeleteRSSFeed(feedURL, feed.Title, feed.Container)
+			a.rssSubMu.Unlock()
+			if removedItems > 0 {
 				a.refresh()
 				a.reconcileSelection()
 			}
@@ -305,6 +311,7 @@ func feedSyncSeeds(feeds []feedSettings) map[string]string {
 func (a *app) reconcileSyncedFeeds() (bool, error) {
 	states := a.st.SyncFeedStates()
 	var removed []feedSettings
+	var finalFeeds []feedSettings
 	changed := false
 	err := a.updateSettings(func(s *settings) {
 		kept := make([]feedSettings, 0, len(s.Feeds))
@@ -336,12 +343,16 @@ func (a *app) reconcileSyncedFeeds() (bool, error) {
 			changed = true
 		}
 		s.Feeds = kept
+		finalFeeds = append([]feedSettings(nil), kept...)
 	})
 	if err != nil {
 		return false, err
 	}
+	a.rssSubMu.Lock()
+	a.rssFeedSubs = feedSubscriptionSet(finalFeeds)
 	for _, f := range removed {
 		a.st.DeleteRSSFeed(f.URL, f.Title, f.Container)
 	}
+	a.rssSubMu.Unlock()
 	return changed, nil
 }

@@ -71,7 +71,17 @@ func rssFeedAliases(feeds []feedSettings) map[string][]string {
 	return out
 }
 
-func (a *app) reloadFeedsFromDisk() error {
+func feedSubscriptionSet(feeds []feedSettings) map[string]bool {
+	out := make(map[string]bool, len(feeds))
+	for _, f := range feeds {
+		if f.URL != "" {
+			out[f.URL] = true
+		}
+	}
+	return out
+}
+
+func (a *app) reloadFeedsFromDiskLocked() error {
 	s, err := loadSettings(filepath.Join(a.cx.DataDir(), "settings.json"))
 	if err != nil {
 		return err
@@ -81,7 +91,14 @@ func (a *app) reloadFeedsFromDisk() error {
 	if a.feedsSig != nil {
 		a.feedsSig.Set(append([]feedSettings(nil), s.Feeds...))
 	}
+	a.rssFeedSubs = feedSubscriptionSet(s.Feeds)
 	return nil
+}
+
+func (a *app) reloadFeedsFromDisk() error {
+	a.rssSubMu.Lock()
+	defer a.rssSubMu.Unlock()
+	return a.reloadFeedsFromDiskLocked()
 }
 
 var settingsMu sync.Mutex

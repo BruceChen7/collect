@@ -75,13 +75,16 @@ type feedValidators struct {
 }
 
 const (
-	rssFetchWorkers = 2
+	rssFetchWorkers = 4
 	rssFeedTimeout  = 45 * time.Second
 )
 
 func newRSSFeedHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DisableKeepAlives = true
+	tr.MaxIdleConns = 8
+	tr.MaxIdleConnsPerHost = 4
+	tr.MaxConnsPerHost = rssFetchWorkers
+	tr.IdleConnTimeout = 30 * time.Second
 	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
 }
 
@@ -293,7 +296,6 @@ func (a *app) syncRSS(auto bool) {
 			kept += keptItems
 			added += addedItems
 		})
-		rssFeedHTTPClient.CloseIdleConnections()
 		settingsErr := a.updateSettings(func(s *settings) {
 			for i := range s.Feeds {
 				url := s.Feeds[i].URL
@@ -342,23 +344,15 @@ func (a *app) commitRSSFeedItems(items []model.Item) (kept, added int) {
 	if len(items) == 0 {
 		return 0, 0
 	}
-	type result struct{ kept, added int }
-	done := make(chan result, 1)
-	a.cx.Post(func() {
-		subscribed := make(map[string]bool, len(a.feedsSig.Get()))
-		for _, f := range a.feedsSig.Get() {
-			subscribed[f.URL] = true
+	a.rssSubMu.Lock()
+	defer a.rssSubMu.Unlock()
+	filtered := items[:0]
+	for _, it := range items {
+		if it.FeedURL == "" || a.rssFeedSubs[it.FeedURL] {
+			filtered = append(filtered, it)
 		}
-		filtered := items[:0]
-		for _, it := range items {
-			if it.FeedURL == "" || subscribed[it.FeedURL] {
-				filtered = append(filtered, it)
-			}
-		}
-		done <- result{kept: len(filtered), added: a.st.Upsert(filtered)}
-	})
-	r := <-done
-	return r.kept, r.added
+	}
+	return len(filtered), a.st.Upsert(filtered)
 }
 
 func (a *app) syncTelegram() {

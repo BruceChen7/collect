@@ -266,3 +266,14 @@ func TestParseFeedStoresSanitizedContentHTML(t *testing.T) {
 		t.Fatalf("json content text item = %+v", jsonItems[0])
 	}
 }
+
+func TestParseFeedRSSChannelTitleAfterItems(t *testing.T) {
+	doc := `<rss version="2.0"><channel><item><title>Late</title><link>/late</link><guid>late-1</guid><description>body</description></item><title>Late Feed</title></channel></rss>`
+	items, err := ParseFeed([]byte(doc), "", "https://example.com/feed.xml")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%+v err=%v", items, err)
+	}
+	if items[0].Container != "Late Feed" || items[0].URL != "https://example.com/late" {
+		t.Fatalf("item = %+v, want container from trailing channel title", items[0])
+	}
+}

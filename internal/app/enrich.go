@@ -22,28 +22,28 @@ func (a *app) runEnrichment(
 	ctx := a.cx.Context()
 	cx := a.cx
 	go func() {
-		results := make(chan model.Item, len(pending))
+		results := make(chan model.Item, workers)
 		sem := make(chan struct{}, workers)
 		var wg sync.WaitGroup
-		for _, item := range pending {
-			if ctx.Err() != nil {
-				break
-			}
-			it := item
-			wg.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				ectx, cancel := context.WithTimeout(ctx, perItemTimeout)
-				updated, changed := enrich(ectx, it)
-				cancel()
-				if changed {
-					results <- updated
-				}
-			}()
-		}
 		go func() {
+			for _, item := range pending {
+				if ctx.Err() != nil {
+					break
+				}
+				it := item
+				sem <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					ectx, cancel := context.WithTimeout(ctx, perItemTimeout)
+					updated, changed := enrich(ectx, it)
+					cancel()
+					if changed {
+						results <- updated
+					}
+				}()
+			}
 			wg.Wait()
 			close(results)
 		}()

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -104,6 +105,9 @@ type app struct {
 	feedsSig      *core.Signal[[]feedSettings]
 	rssURLDraft   *core.Signal[string]
 	rssTitleDraft *core.Signal[string]
+
+	rssSubMu    sync.Mutex
+	rssFeedSubs map[string]bool
 }
 
 var autoRSSOnLaunch = true
@@ -176,6 +180,7 @@ func Root(cx *core.Scope) core.Node {
 		}
 	}
 	a.st.SeedSyncFeeds(feedSyncSeeds(a.cfg.Feeds))
+	a.rssFeedSubs = feedSubscriptionSet(a.cfg.Feeds)
 	a.rssURLDraft = core.NewSignal(cx, "")
 	a.rssTitleDraft = core.NewSignal(cx, "")
 	a.settingsOpen = core.NewSignal(cx, false)

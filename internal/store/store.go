@@ -814,8 +814,10 @@ func (s *Store) Content(key string) (Content, bool) {
 	}
 	it := s.items[pos]
 	s.mu.Unlock()
-	if c, ok := s.readContentFile(key); ok {
-		return c, true
+	if it.Offloaded {
+		if c, ok := s.readContentFile(key); ok {
+			return c, true
+		}
 	}
 	return Content{Body: it.Body, ContentHTML: it.ContentHTML, ExtractedHTML: it.ExtractedHTML}, true
 }
