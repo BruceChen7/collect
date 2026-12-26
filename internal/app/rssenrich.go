@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	rssEnrichWorkers = 1
+	rssEnrichWorkers = 4
 	rssEnrichBatch   = 30
 	rssEnrichTimeout = 15 * time.Second
 )
@@ -25,26 +25,40 @@ func (a *app) startRSSEnrichment() {
 	if a.rssEnrich.running() {
 		return
 	}
-	items := a.st.Items()
 	selectedKey := a.selection.Get().key
+	eligible := func(it model.Item) bool {
+		return rss.NeedsFullText(it) && !a.rssEnrich.triedKey(it.Key())
+	}
+	var selectedItem model.Item
+	selectedFound := false
+	var candidates []model.Item
+	for _, it := range a.st.Items() {
+		if it.Key() == selectedKey {
+			selectedItem = it
+			selectedFound = true
+		} else if len(candidates) < rssEnrichBatch && eligible(it) {
+			candidates = append(candidates, it)
+		}
+		if len(candidates) >= rssEnrichBatch && (selectedKey == "" || selectedFound) {
+			break
+		}
+	}
 	var pending []model.Item
-	take := func(it model.Item) {
-		if len(pending) >= rssEnrichBatch || !rss.NeedsFullText(it) || a.rssEnrich.triedKey(it.Key()) {
-			return
+	take := func(it model.Item) bool {
+		if len(pending) >= rssEnrichBatch || !eligible(it) {
+			return len(pending) >= rssEnrichBatch
 		}
 		a.rssEnrich.claim(it.Key())
 		pending = append(pending, a.st.WithContent(it))
+		return len(pending) >= rssEnrichBatch
 	}
-	for _, it := range items {
-		if it.Key() == selectedKey {
-			take(it)
-		}
+	if selectedFound {
+		take(selectedItem)
 	}
-	for _, it := range items {
-		if it.Key() == selectedKey {
-			continue
+	for _, it := range candidates {
+		if take(it) {
+			break
 		}
-		take(it)
 	}
 	if len(pending) == 0 {
 		return

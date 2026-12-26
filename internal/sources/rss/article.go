@@ -332,7 +332,10 @@ func clientForArticle(base *http.Client, allowPrivate bool) *http.Client {
 		}
 		if tr != nil {
 			tr.DialContext = restrictedDialContext(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
-			tr.DisableKeepAlives = true
+			tr.MaxIdleConns = 8
+			tr.MaxIdleConnsPerHost = 4
+			tr.MaxConnsPerHost = 4
+			tr.IdleConnTimeout = 30 * time.Second
 			clone.Transport = tr
 		}
 	}

@@ -1,6 +1,7 @@
 package rss
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -81,8 +82,8 @@ func (a *RSS) Fetch(ctx context.Context, f *Feed) ([]model.Item, error) {
 // ParseFeed decodes one feed document (RSS 2.0, Atom, or JSON Feed) into
 // items. feedTitle falls back to the document's own title when empty.
 func ParseFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error) {
-	trimmed := strings.TrimSpace(string(data))
-	if strings.HasPrefix(trimmed, "{") {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
 		return parseJSONFeed(data, feedTitle, feedURL)
 	}
 	if items, ok := tryRSS(data, feedTitle, feedURL); ok {
@@ -94,154 +95,284 @@ func ParseFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error) {
 	return nil, fmt.Errorf("rss: unrecognized feed format (expected RSS, Atom, or JSON Feed)")
 }
 
-type rssDoc struct {
-	XMLName xml.Name `xml:"rss"`
-	Channel struct {
-		Title string `xml:"title"`
-		Items []struct {
-			Title       string   `xml:"title"`
-			Link        string   `xml:"link"`
-			GUID        string   `xml:"guid"`
-			Description string   `xml:"description"`
-			Encoded     string   `xml:"encoded"`
-			PubDate     string   `xml:"pubDate"`
-			Author      string   `xml:"author"`
-			Categories  []string `xml:"category"`
-		} `xml:"item"`
-	} `xml:"channel"`
+type rssItemDoc struct {
+	Title       string   `xml:"title"`
+	Link        string   `xml:"link"`
+	GUID        string   `xml:"guid"`
+	Description string   `xml:"description"`
+	Encoded     string   `xml:"encoded"`
+	PubDate     string   `xml:"pubDate"`
+	Author      string   `xml:"author"`
+	Categories  []string `xml:"category"`
+}
+
+func nextXMLElement(dec *xml.Decoder) (xml.StartElement, error) {
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return xml.StartElement{}, err
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			return se, nil
+		}
+	}
+}
+
+func rssItemFromDoc(ri rssItemDoc, title, feedURL string, now time.Time) (model.Item, bool) {
+	link := resolveFeedLink(feedURL, ri.Link)
+	id := ri.GUID
+	if id == "" {
+		id = link
+	}
+	if id == "" {
+		return model.Item{}, false
+	}
+	base := link
+	if base == "" {
+		base = feedURL
+	}
+	contentHTML, body := sanitizeFeedHTML(ri.Encoded, base)
+	fullText := body != ""
+	if !fullText {
+		contentHTML, body = sanitizeFeedHTML(ri.Description, base)
+	}
+	return model.Item{
+		Source:      model.SourceRSS,
+		ExternalID:  id,
+		Kind:        model.KindArticle,
+		Title:       firstNonEmpty(ri.Title, link),
+		Body:        body,
+		ContentHTML: contentHTML,
+		FullText:    fullText,
+		HTMLChecked: fullText,
+		URL:         link,
+		Author:      ri.Author,
+		Tags:        ri.Categories,
+		Container:   title,
+		FeedURL:     feedURL,
+		Unread:      true,
+		SavedAt:     parseFeedTime(ri.PubDate),
+		SyncedAt:    now,
+	}, true
+}
+
+func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time) ([]model.Item, string, bool, bool) {
+	title := ""
+	items := make([]model.Item, 0)
+	hasItem := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, "", false, false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "title":
+				var raw string
+				if err := dec.DecodeElement(&raw, &t); err != nil {
+					return nil, "", false, false
+				}
+				if title == "" {
+					title = raw
+				}
+			case "item":
+				hasItem = true
+				var ri rssItemDoc
+				if err := dec.DecodeElement(&ri, &t); err != nil {
+					return nil, "", false, false
+				}
+				container := feedTitle
+				if container == "" {
+					container = title
+				}
+				if it, ok := rssItemFromDoc(ri, container, feedURL, now); ok {
+					items = append(items, it)
+				}
+			default:
+				if err := dec.Skip(); err != nil {
+					return nil, "", false, false
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "channel" {
+				if feedTitle == "" && title != "" {
+					for i := range items {
+						items[i].Container = title
+					}
+				}
+				return items, title, hasItem, true
+			}
+		}
+	}
 }
 
 func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
-	var doc rssDoc
-	if err := xml.Unmarshal(data, &doc); err != nil || doc.Channel.Title == "" && len(doc.Channel.Items) == 0 {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	root, err := nextXMLElement(dec)
+	if err != nil || root.Name.Local != "rss" {
 		return nil, false
 	}
-	title := feedTitle
-	if title == "" {
-		title = doc.Channel.Title
-	}
 	now := time.Now()
-	items := make([]model.Item, 0, len(doc.Channel.Items))
-	for _, ri := range doc.Channel.Items {
-		link := resolveFeedLink(feedURL, ri.Link)
-		id := ri.GUID
-		if id == "" {
-			id = link
+	var items []model.Item
+	title := ""
+	hasItem := false
+	hasChannel := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false
 		}
-		if id == "" {
-			continue
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "channel" {
+				if err := dec.Skip(); err != nil {
+					return nil, false
+				}
+				continue
+			}
+			parsed, channelTitle, channelHasItem, ok := parseRSSChannel(dec, feedTitle, feedURL, now)
+			if !ok {
+				return nil, false
+			}
+			hasChannel = true
+			items = parsed
+			title = channelTitle
+			hasItem = channelHasItem
+		case xml.EndElement:
+			if t.Name == root.Name {
+				if !hasChannel || title == "" && !hasItem {
+					return nil, false
+				}
+				return items, true
+			}
 		}
-		base := link
-		if base == "" {
-			base = feedURL
-		}
-		contentHTML, body := sanitizeFeedHTML(ri.Encoded, base)
-		fullText := body != ""
-		if !fullText {
-			contentHTML, body = sanitizeFeedHTML(ri.Description, base)
-		}
-		items = append(items, model.Item{
-			Source:      model.SourceRSS,
-			ExternalID:  id,
-			Kind:        model.KindArticle,
-			Title:       firstNonEmpty(ri.Title, link),
-			Body:        body,
-			ContentHTML: contentHTML,
-			FullText:    fullText,
-			HTMLChecked: fullText,
-			URL:         link,
-			Author:      ri.Author,
-			Tags:        ri.Categories,
-			Container:   title,
-			FeedURL:     feedURL,
-			Unread:      true,
-			SavedAt:     parseFeedTime(ri.PubDate),
-			SyncedAt:    now,
-		})
 	}
-	return items, true
 }
 
-type atomDoc struct {
-	XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
-	Title   string   `xml:"title"`
-	Entries []struct {
-		Title     string `xml:"title"`
-		ID        string `xml:"id"`
-		Summary   string `xml:"summary"`
-		Content   string `xml:"content"`
-		Updated   string `xml:"updated"`
-		Published string `xml:"published"`
-		Author    struct {
-			Name string `xml:"name"`
-		} `xml:"author"`
-		Links []struct {
-			Rel  string `xml:"rel,attr"`
-			Href string `xml:"href,attr"`
-		} `xml:"link"`
-		Categories []struct {
-			Term string `xml:"term,attr"`
-		} `xml:"category"`
-	} `xml:"entry"`
+type atomEntryDoc struct {
+	Title     string `xml:"title"`
+	ID        string `xml:"id"`
+	Summary   string `xml:"summary"`
+	Content   string `xml:"content"`
+	Updated   string `xml:"updated"`
+	Published string `xml:"published"`
+	Author    struct {
+		Name string `xml:"name"`
+	} `xml:"author"`
+	Links []struct {
+		Rel  string `xml:"rel,attr"`
+		Href string `xml:"href,attr"`
+	} `xml:"link"`
+	Categories []struct {
+		Term string `xml:"term,attr"`
+	} `xml:"category"`
+}
+
+func atomItemFromDoc(e atomEntryDoc, title, feedURL string, now time.Time) (model.Item, bool) {
+	link := ""
+	for _, l := range e.Links {
+		if l.Rel == "" || l.Rel == "alternate" {
+			link = resolveFeedLink(feedURL, l.Href)
+			break
+		}
+	}
+	id := firstNonEmpty(e.ID, link)
+	if id == "" {
+		return model.Item{}, false
+	}
+	tags := make([]string, 0, len(e.Categories))
+	for _, c := range e.Categories {
+		tags = append(tags, c.Term)
+	}
+	when := firstNonEmpty(e.Published, e.Updated)
+	base := link
+	if base == "" {
+		base = feedURL
+	}
+	contentHTML, body := sanitizeFeedHTML(e.Content, base)
+	fullText := body != ""
+	if !fullText {
+		contentHTML, body = sanitizeFeedHTML(e.Summary, base)
+	}
+	return model.Item{
+		Source:      model.SourceRSS,
+		ExternalID:  id,
+		Kind:        model.KindArticle,
+		Title:       firstNonEmpty(e.Title, link),
+		Body:        body,
+		ContentHTML: contentHTML,
+		FullText:    fullText,
+		HTMLChecked: fullText,
+		URL:         link,
+		Author:      e.Author.Name,
+		Tags:        tags,
+		Container:   title,
+		FeedURL:     feedURL,
+		Unread:      true,
+		SavedAt:     parseFeedTime(when),
+		SyncedAt:    now,
+	}, true
 }
 
 func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
-	var doc atomDoc
-	if err := xml.Unmarshal(data, &doc); err != nil || len(doc.Entries) == 0 {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	root, err := nextXMLElement(dec)
+	if err != nil || root.Name.Local != "feed" || root.Name.Space != "http://www.w3.org/2005/Atom" {
 		return nil, false
 	}
-	title := feedTitle
-	if title == "" {
-		title = doc.Title
-	}
 	now := time.Now()
-	items := make([]model.Item, 0, len(doc.Entries))
-	for _, e := range doc.Entries {
-		link := ""
-		for _, l := range e.Links {
-			if l.Rel == "" || l.Rel == "alternate" {
-				link = resolveFeedLink(feedURL, l.Href)
-				break
+	docTitle := ""
+	items := make([]model.Item, 0)
+	hasEntry := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "title":
+				var raw string
+				if err := dec.DecodeElement(&raw, &t); err != nil {
+					return nil, false
+				}
+				if docTitle == "" {
+					docTitle = raw
+				}
+			case "entry":
+				hasEntry = true
+				var e atomEntryDoc
+				if err := dec.DecodeElement(&e, &t); err != nil {
+					return nil, false
+				}
+				title := feedTitle
+				if title == "" {
+					title = docTitle
+				}
+				if it, ok := atomItemFromDoc(e, title, feedURL, now); ok {
+					items = append(items, it)
+				}
+			default:
+				if err := dec.Skip(); err != nil {
+					return nil, false
+				}
+			}
+		case xml.EndElement:
+			if t.Name == root.Name {
+				if !hasEntry {
+					return nil, false
+				}
+				if feedTitle == "" && docTitle != "" {
+					for i := range items {
+						items[i].Container = docTitle
+					}
+				}
+				return items, true
 			}
 		}
-		id := firstNonEmpty(e.ID, link)
-		if id == "" {
-			continue
-		}
-		tags := make([]string, 0, len(e.Categories))
-		for _, c := range e.Categories {
-			tags = append(tags, c.Term)
-		}
-		when := firstNonEmpty(e.Published, e.Updated)
-		base := link
-		if base == "" {
-			base = feedURL
-		}
-		contentHTML, body := sanitizeFeedHTML(e.Content, base)
-		fullText := body != ""
-		if !fullText {
-			contentHTML, body = sanitizeFeedHTML(e.Summary, base)
-		}
-		items = append(items, model.Item{
-			Source:      model.SourceRSS,
-			ExternalID:  id,
-			Kind:        model.KindArticle,
-			Title:       firstNonEmpty(e.Title, link),
-			Body:        body,
-			ContentHTML: contentHTML,
-			FullText:    fullText,
-			HTMLChecked: fullText,
-			URL:         link,
-			Author:      e.Author.Name,
-			Tags:        tags,
-			Container:   title,
-			FeedURL:     feedURL,
-			Unread:      true,
-			SavedAt:     parseFeedTime(when),
-			SyncedAt:    now,
-		})
 	}
-	return items, true
 }
 
 func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error) {
@@ -360,7 +491,7 @@ func BuildOPML(feeds []Feed) []byte {
 // ParseOPML collects every outline carrying an xmlUrl attribute, at any
 // nesting depth (subscription exports nest outlines under group outlines).
 func ParseOPML(data []byte) ([]Feed, error) {
-	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	dec := xml.NewDecoder(bytes.NewReader(data))
 	var feeds []Feed
 	for {
 		tok, err := dec.Token()
