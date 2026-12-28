@@ -27,7 +27,7 @@ make install-macos                     # 构建并安装 macOS 版到 /Applicati
 
 ## MCP Server（给 Agent 搜索收藏）
 
-应用通过 NSGo `commands` 随 macOS 包附带一个只读 CLI：`collect-mcp`（安装后在 `/Applications/Collect.app/Contents/MacOS/collect-mcp`；`nsgo build` / `make install-macos` 会自动构建并签名；Android 包不包含该命令）。它通过 **STDIO / STDOUT** 跑 MCP Server（stdout 只输出 JSON-RPC，诊断信息走 stderr），协议固定为最新版 **2026-07-28 无状态模型**：客户端先 `server/discover`，之后每个请求自带 `_meta` 协议版本/能力，不需要 `initialize` 握手，也不在服务端保存会话状态。stdin 关闭时会先等已收到请求的响应写完再退出。每次查询直接读本机 `<DataDir>/items.json` 与 `content/`（按文件 mtime/size 自动刷新缓存，空闲 30 秒后释放缓存并归还内存），不写任何文件，所以 App 开着或关着都能用，同步后的新条目立即可搜。
+应用通过 NSGo `commands` 随 macOS 包附带一个只读 CLI：`collect-mcp`（安装后在 `/Applications/Collect.app/Contents/MacOS/collect-mcp`；`nsgo build` / `make install-macos` 会自动构建并签名；Android 包不包含该命令）。它通过 **STDIO / STDOUT** 跑 MCP Server（stdout 只输出 JSON-RPC，诊断信息走 stderr），协议固定为最新版 **2026-07-28 无状态模型**：客户端先 `server/discover`，之后每个请求自带 `_meta` 协议版本/能力，不需要 `initialize` 握手，也不在服务端保存会话状态。stdin 关闭时会先等已收到请求的响应写完再退出。每次查询直接读本机 `<DataDir>/items.json` 与 `content/`，不写任何文件，所以 App 开着或关着都能用，同步后的新条目立即可搜。
 
 MCP 客户端配置示例（路径按实际安装位置调整）：
 
