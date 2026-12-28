@@ -165,3 +165,78 @@ func TestCatalogSearchContextCanceled(t *testing.T) {
 		t.Fatalf("SearchContext err = %v, want context.Canceled", err)
 	}
 }
+
+func TestCatalogRebuildsItemMetadataFromDataset(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	body := strings.Repeat("padding ", 200) + "needleword"
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Upsert([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "meta", Kind: model.KindArticle,
+		Title: "Meta item", Body: body, URL: "https://example.com/meta",
+		Author: "Author", Container: "Feed", FeedURL: "https://example.com/feed.xml",
+		Tags: []string{"go", "reading"}, FullText: true, Unread: true,
+		Media:   []model.Media{{URL: "https://example.com/a.jpg", MIME: "image/jpeg", LocalPath: "/tmp/a.jpg", Width: 320, Height: 200}},
+		SavedAt: base, SyncedAt: base,
+	}})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cat := NewCatalog(dir)
+	got, ok, err := cat.Item("rss:meta")
+	if err != nil || !ok {
+		t.Fatalf("Item = %v, %v", ok, err)
+	}
+	if got.Body != body || got.Author != "Author" || got.Container != "Feed" || got.FeedURL != "https://example.com/feed.xml" ||
+		!got.FullText || !got.Unread || got.Starred || len(got.Tags) != 2 || len(got.Media) != 1 ||
+		got.Media[0].LocalPath != "/tmp/a.jpg" || got.Media[0].Width != 320 || !got.SavedAt.Equal(base) {
+		t.Fatalf("item metadata = %+v", got)
+	}
+	if _, ok, _ := cat.Item("rss:missing"); ok {
+		t.Fatal("missing item found")
+	}
+	res, err := cat.Search(SearchQuery{Tag: "READING", Unread: boolPtr(true)})
+	if err != nil || res.Total != 1 || len(res.Items[0].Tags) != 2 || res.Items[0].Tags[1] != "reading" {
+		t.Fatalf("tag search = %+v, %v", res, err)
+	}
+}
+
+func TestCatalogReleasesSnapshotAfterIdle(t *testing.T) {
+	cat := seedCatalog(t)
+	cat.idleRelease = 20 * time.Millisecond
+	if _, err := cat.Search(SearchQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	cat.mu.Lock()
+	loaded := cat.current != nil
+	cat.mu.Unlock()
+	if !loaded {
+		t.Fatal("snapshot not loaded")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cat.mu.Lock()
+		released := cat.current == nil && cat.timer == nil
+		cat.mu.Unlock()
+		if released {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("snapshot was not released after idle timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if res, err := cat.Search(SearchQuery{}); err != nil || res.Total != 2 {
+		t.Fatalf("search after idle release = %+v, %v", res, err)
+	}
+	cat.mu.Lock()
+	if cat.timer != nil {
+		cat.timer.Stop()
+		cat.timer = nil
+	}
+	cat.mu.Unlock()
+}

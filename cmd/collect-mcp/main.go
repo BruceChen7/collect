@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -15,6 +16,7 @@ import (
 )
 
 func main() {
+	debug.SetGCPercent(50)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

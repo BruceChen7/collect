@@ -818,6 +818,25 @@ func TestOpenSnapshotReadsOffloadedContentWithoutWriting(t *testing.T) {
 	if got := sn.WithContent(items[0]); got.Body != fullBody {
 		t.Fatalf("WithContent body = %d chars, want %d", len(got.Body), len(fullBody))
 	}
+	if view := sn.ItemsView(); len(view) != 1 || view[0].Key() != "rss:big" {
+		t.Fatalf("ItemsView = %+v, want rss:big", view)
+	}
+	if got, ok := sn.Lookup("rss:big"); !ok || got.Body != fullBody {
+		t.Fatalf("Lookup = %v, body %d chars, want %d", ok, len(got.Body), len(fullBody))
+	}
+	if _, ok := sn.Lookup("rss:missing"); ok {
+		t.Fatal("Lookup returned missing item")
+	}
+	reader := sn.NewContentReader()
+	if body, ok := reader.Body("rss:big"); !ok || string(body) != fullBody {
+		t.Fatalf("ContentReader body = %v, body %d chars, want %d", ok, len(body), len(fullBody))
+	}
+	if body, ok := reader.BodyParts(model.SourceRSS, "big"); !ok || string(body) != fullBody {
+		t.Fatalf("ContentReader parts = %v, body %d chars, want %d", ok, len(body), len(fullBody))
+	}
+	if _, ok := reader.Body("rss:missing"); ok {
+		t.Fatal("ContentReader returned missing content")
+	}
 	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
 		t.Fatal("OpenSnapshot changed files in the data directory")
 	}
@@ -860,6 +879,97 @@ func readTree(t *testing.T, dir string) map[string]string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestContentReaderBodyEscapesAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longBody := strings.Repeat("line \"quoted\" \\ \n\t中文 😀 ", 600)
+	s.Upsert([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "long", Kind: model.KindArticle,
+		Title: "Long", Body: longBody,
+		SavedAt: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC),
+	}})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeRaw := func(key, raw string) {
+		t.Helper()
+		rawStore := &Store{contentDir: filepath.Join(dir, "content")}
+		if err := os.MkdirAll(rawStore.contentDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rawStore.contentPath(key), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRaw("rss:empty", `{"content_html":"<p>only html</p>"}`)
+	writeRaw("rss:reordered", `{"content_html":"x","body":"late\nbody"}`)
+	writeRaw("rss:escaped", `{"body":"hi \u4e2d \ud83d\ude00 \"q\"","content_html":"x"}`)
+	writeRaw("rss:broken", `{"body":"unterminated`)
+	writeRaw("rss:badescape", `{"body":"bad\q"}`)
+
+	reader := NewContentReader(path)
+	if body, ok := reader.BodyParts(model.SourceRSS, "long"); !ok || string(body) != longBody {
+		t.Fatalf("long body = %v, %d chars, want %d", ok, len(body), len(longBody))
+	}
+	if body, ok := reader.Body("rss:empty"); !ok || len(body) != 0 {
+		t.Fatalf("empty body = %q, %v", body, ok)
+	}
+	if body, ok := reader.Body("rss:reordered"); !ok || string(body) != "late\nbody" {
+		t.Fatalf("reordered body = %q, %v", body, ok)
+	}
+	if body, ok := reader.Body("rss:escaped"); !ok || string(body) != "hi 中 😀 \"q\"" {
+		t.Fatalf("escaped body = %q, %v", body, ok)
+	}
+	if _, ok := reader.Body("rss:broken"); ok {
+		t.Fatal("broken content decoded")
+	}
+	if _, ok := reader.Body("rss:badescape"); ok {
+		t.Fatal("bad escape content decoded")
+	}
+}
+
+func TestScanSnapshotStreamsItemsWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.json")
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Upsert([]model.Item{{
+		Source: model.SourceRSS, ExternalID: "stream", Kind: model.KindArticle,
+		Title: "Stream", Body: strings.Repeat("body ", 100), URL: "https://example.com/stream",
+		SavedAt: base, SyncedAt: base,
+	}})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, dir)
+	var got []model.Item
+	if err := ScanSnapshot(path, func(it model.Item) error {
+		got = append(got, it)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key() != "rss:stream" || !got[0].Offloaded {
+		t.Fatalf("scanned = %+v", got)
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatal("ScanSnapshot changed files in the data directory")
+	}
+	if err := ScanSnapshot(filepath.Join(dir, "missing.json"), func(model.Item) error {
+		t.Fatal("missing file emitted item")
+		return nil
+	}); err != nil {
+		t.Fatalf("missing scan err = %v", err)
+	}
 }
 
 func TestOpenSnapshotDoesNotMigrateInlineContent(t *testing.T) {

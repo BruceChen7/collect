@@ -6,7 +6,9 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 
 	"collect/internal/model"
 	"collect/internal/syncstate"
@@ -89,14 +93,243 @@ func OpenSnapshot(path string) (*Snapshot, error) {
 // Items returns a copy sorted by SavedAt descending (newest first).
 func (sn *Snapshot) Items() []model.Item { return sn.s.Items() }
 
+// ItemsView returns the snapshot's items without copying; callers must not modify them.
+func (sn *Snapshot) ItemsView() []model.Item { return sn.s.items }
+
+// Lookup returns the item for key with its full body and HTML filled from the store.
+func (sn *Snapshot) Lookup(key string) (model.Item, bool) {
+	pos, ok := sn.s.index[parseItemKey(key)]
+	if !ok {
+		return model.Item{}, false
+	}
+	return sn.s.WithContent(sn.s.items[pos]), true
+}
+
 // Content returns the full body and HTML for key.
 func (sn *Snapshot) Content(key string) (Content, bool) { return sn.s.Content(key) }
 
 // WithContent returns it with its full Body and HTML fields filled from the store.
 func (sn *Snapshot) WithContent(it model.Item) model.Item { return sn.s.WithContent(it) }
 
-// StoredContent returns the content file for key when it exists and decodes.
-func (sn *Snapshot) StoredContent(key string) (Content, bool) { return sn.s.readContentFile(key) }
+// NewContentReader returns a reader for the snapshot's content files.
+func (sn *Snapshot) NewContentReader() *ContentReader { return newContentReader(sn.s.contentDir) }
+
+// ContentReader reads item content files using reusable buffers. It is not
+// safe for concurrent use; slices returned by Body are valid only until the
+// next call on the reader.
+type ContentReader struct {
+	contentDir string
+	dirPrefix  []byte
+	keyBuf     []byte
+	pathBuf    []byte
+	fileBuf    []byte
+	bodyBuf    []byte
+}
+
+// NewContentReader returns a reader for the content directory next to itemsPath.
+func NewContentReader(itemsPath string) *ContentReader {
+	return newContentReader(filepath.Join(filepath.Dir(itemsPath), "content"))
+}
+
+func newContentReader(contentDir string) *ContentReader {
+	prefix := contentDir
+	if prefix != "" && !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return &ContentReader{contentDir: contentDir, dirPrefix: []byte(prefix)}
+}
+
+// Body returns the decoded body of key's content file.
+func (r *ContentReader) Body(key string) ([]byte, bool) {
+	return r.body([]byte(key))
+}
+
+// BodyParts is Body for the item identity source:externalID without building
+// the key string.
+func (r *ContentReader) BodyParts(source model.Source, externalID string) ([]byte, bool) {
+	r.keyBuf = append(r.keyBuf[:0], source...)
+	r.keyBuf = append(r.keyBuf, ':')
+	r.keyBuf = append(r.keyBuf, externalID...)
+	return r.body(r.keyBuf)
+}
+
+var bodyFieldPrefix = []byte(`{"body":"`)
+
+func unsafeString(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+func (r *ContentReader) body(key []byte) ([]byte, bool) {
+	if r.contentDir == "" {
+		return nil, false
+	}
+	sum := sha256.Sum256(key)
+	r.pathBuf = append(r.pathBuf[:0], r.dirPrefix...)
+	r.pathBuf = hex.AppendEncode(r.pathBuf, sum[:])
+	r.pathBuf = append(r.pathBuf, ".json"...)
+	f, err := os.Open(unsafeString(r.pathBuf))
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	body, ok, fallback := r.readBodyPrefix(f)
+	if fallback {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, false
+		}
+		return r.readBodyFull(f)
+	}
+	return body, ok
+}
+
+func (r *ContentReader) readBodyPrefix(f *os.File) ([]byte, bool, bool) {
+	buf := r.fileBuf[:0]
+	for {
+		if len(buf) == cap(buf) {
+			next := make([]byte, len(buf), max(cap(buf)*2, 16<<10))
+			copy(next, buf)
+			buf = next
+		}
+		n, err := f.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if len(buf) >= len(bodyFieldPrefix) {
+			if !bytes.HasPrefix(buf, bodyFieldPrefix) {
+				r.fileBuf = buf
+				return nil, false, true
+			}
+			end, escaped, found := findBodyStringEnd(buf, len(bodyFieldPrefix))
+			if found {
+				r.fileBuf = buf
+				src := buf[len(bodyFieldPrefix):end]
+				if !escaped {
+					return src, true, false
+				}
+				body, ok := unescapeJSONBody(r.bodyBuf[:0], src)
+				if !ok {
+					return nil, false, true
+				}
+				r.bodyBuf = body
+				return body, true, false
+			}
+		}
+		if err != nil {
+			r.fileBuf = buf
+			if errors.Is(err, io.EOF) {
+				return nil, false, true
+			}
+			return nil, false, false
+		}
+	}
+}
+
+func (r *ContentReader) readBodyFull(f *os.File) ([]byte, bool) {
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false
+	}
+	var c struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, false
+	}
+	r.bodyBuf = append(r.bodyBuf[:0], c.Body...)
+	return r.bodyBuf, true
+}
+
+func findBodyStringEnd(buf []byte, start int) (int, bool, bool) {
+	escaped := false
+	for i := start; i < len(buf); i++ {
+		switch buf[i] {
+		case '\\':
+			escaped = true
+			i++
+			if i >= len(buf) {
+				return 0, escaped, false
+			}
+		case '"':
+			return i, escaped, true
+		}
+	}
+	return 0, escaped, false
+}
+
+func unescapeJSONBody(dst, src []byte) ([]byte, bool) {
+	dst = dst[:0]
+	start := 0
+	for i := 0; i < len(src); i++ {
+		if src[i] != '\\' {
+			continue
+		}
+		dst = append(dst, src[start:i]...)
+		i++
+		if i >= len(src) {
+			return dst, false
+		}
+		switch src[i] {
+		case '"', '\\', '/':
+			dst = append(dst, src[i])
+		case 'b':
+			dst = append(dst, '\b')
+		case 'f':
+			dst = append(dst, '\f')
+		case 'n':
+			dst = append(dst, '\n')
+		case 'r':
+			dst = append(dst, '\r')
+		case 't':
+			dst = append(dst, '\t')
+		case 'u':
+			if i+4 >= len(src) {
+				return dst, false
+			}
+			r, ok := parseHex4(src[i+1 : i+5])
+			if !ok {
+				return dst, false
+			}
+			i += 4
+			if r >= 0xD800 && r <= 0xDBFF {
+				if i+6 >= len(src) || src[i+1] != '\\' || src[i+2] != 'u' {
+					return dst, false
+				}
+				low, ok := parseHex4(src[i+3 : i+7])
+				if !ok || low < 0xDC00 || low > 0xDFFF {
+					return dst, false
+				}
+				r = 0x10000 + ((r - 0xD800) << 10) + (low - 0xDC00)
+				i += 6
+			} else if r >= 0xDC00 && r <= 0xDFFF {
+				return dst, false
+			}
+			dst = utf8.AppendRune(dst, r)
+		default:
+			return dst, false
+		}
+		start = i + 1
+	}
+	return append(dst, src[start:]...), true
+}
+
+func parseHex4(src []byte) (rune, bool) {
+	var r rune
+	for _, c := range src {
+		r <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			r |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			r |= rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			r |= rune(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return r, true
+}
 
 type itemKey struct {
 	source     model.Source
@@ -644,6 +877,24 @@ func deletedPath(path string) string {
 }
 
 func (s *Store) loadItems(path string, offload bool) (bool, error) {
+	return s.scanItems(path, offload, func(it model.Item) error {
+		s.items = append(s.items, it)
+		return nil
+	})
+}
+
+// ScanSnapshot reads path without retaining items or writing files, using the
+// same canonicalization and content marker checks as OpenSnapshot.
+func ScanSnapshot(path string, visit func(model.Item) error) error {
+	if path == "" {
+		return nil
+	}
+	s := &Store{contentDir: filepath.Join(filepath.Dir(path), "content")}
+	_, err := s.scanItems(path, false, visit)
+	return err
+}
+
+func (s *Store) scanItems(path string, offload bool, visit func(model.Item) error) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -688,7 +939,9 @@ func (s *Store) loadItems(path string, offload bool) (bool, error) {
 				it.Offloaded = true
 			}
 		}
-		s.items = append(s.items, it)
+		if err := visit(it); err != nil {
+			return migrated, err
+		}
 	}
 	if _, err := dec.Token(); err != nil {
 		return false, err
