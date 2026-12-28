@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"collect/internal/model"
 )
@@ -158,6 +159,22 @@ func TestSliceBodyUsesRuneOffsets(t *testing.T) {
 	}
 	if got, total, truncated := sliceBody(body, 9, 2); got != "" || total != 4 || truncated {
 		t.Fatalf("sliceBody(9,2) = %q, %d, %v", got, total, truncated)
+	}
+}
+
+func TestMakeSnippetCollapsesWhitespaceAndBoundsRunes(t *testing.T) {
+	if got := makeSnippet("  hello \n\t world  ", nil, false, maxSnippetRunes); got != "hello world" {
+		t.Fatalf("whitespace snippet = %q", got)
+	}
+	long := strings.Repeat("word ", 10000)
+	got := makeSnippet(long, nil, false, 10)
+	if got != "word word …" {
+		t.Fatalf("bounded snippet = %q", got)
+	}
+	cjk := strings.Repeat("中文", 100)
+	got = makeSnippet(cjk, nil, false, 5)
+	if got != "中文中文中…" || !utf8.ValidString(got) {
+		t.Fatalf("cjk snippet = %q", got)
 	}
 }
 

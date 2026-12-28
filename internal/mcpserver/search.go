@@ -3,8 +3,11 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -79,46 +82,80 @@ func searchItems(items []model.Item, bodies []string, q SearchQuery) SearchResul
 	return res
 }
 
+// bodyReader supplies item bodies during a search. Readers are not shared
+// between goroutines; the string returned by Body may be a temporary view and
+// must not outlive the next call on the same reader.
+type bodyReader interface {
+	Body(i int) string
+	Release()
+}
+
+type searchSource interface {
+	Len() int
+	Filtered(i int, q SearchQuery) bool
+	Score(i int, body string, terms []string, query string, fold bool) (int, bool)
+	Summary(i int, body string, terms []string, fold bool) SearchItem
+	Before(i, j int) bool
+}
+
+type sliceBodyReader struct {
+	items  []model.Item
+	bodies []string
+}
+
+func (r *sliceBodyReader) Body(i int) string {
+	if r.bodies != nil && i < len(r.bodies) {
+		return r.bodies[i]
+	}
+	return r.items[i].Body
+}
+
+func (r *sliceBodyReader) Release() {}
+
+type sliceSource struct {
+	items []model.Item
+}
+
+func (s sliceSource) Len() int { return len(s.items) }
+
+func (s sliceSource) Filtered(i int, q SearchQuery) bool {
+	return matchesFilters(s.items[i], q)
+}
+
+func (s sliceSource) Score(i int, body string, terms []string, query string, fold bool) (int, bool) {
+	return scoreItem(s.items[i], body, terms, query, fold)
+}
+
+func (s sliceSource) Summary(i int, body string, terms []string, fold bool) SearchItem {
+	return summarize(s.items[i], body, terms, fold)
+}
+
+func (s sliceSource) Before(i, j int) bool {
+	a, b := s.items[i], s.items[j]
+	if !a.SavedAt.Equal(b.SavedAt) {
+		return a.SavedAt.After(b.SavedAt)
+	}
+	return lessItemKey(a, b)
+}
+
 func searchItemsContext(ctx context.Context, items []model.Item, bodies []string, q SearchQuery) (SearchResult, error) {
+	return runSearch(ctx, sliceSource{items: items}, q, func() bodyReader {
+		return &sliceBodyReader{items: items, bodies: bodies}
+	})
+}
+
+func runSearch(ctx context.Context, src searchSource, q SearchQuery, newReader func() bodyReader) (SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	query := strings.ToLower(strings.TrimSpace(q.Query))
 	terms := strings.Fields(query)
 	fold := needsUnicodeFold(terms)
-	type match struct {
-		item  model.Item
-		body  string
-		score int
+	order, err := scanMatches(ctx, src, q, terms, query, fold, newReader)
+	if err != nil {
+		return SearchResult{}, err
 	}
-	matches := make([]match, 0)
-	for i, it := range items {
-		if i&63 == 0 {
-			if err := ctx.Err(); err != nil {
-				return SearchResult{}, err
-			}
-		}
-		if !matchesFilters(it, q) {
-			continue
-		}
-		body := bodyAt(items, bodies, i)
-		score := 1
-		if len(terms) > 0 {
-			var ok bool
-			score, ok = scoreItem(it, body, terms, query, fold)
-			if !ok {
-				continue
-			}
-		}
-		matches = append(matches, match{item: it, body: body, score: score})
-	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].score != matches[j].score {
-			return matches[i].score > matches[j].score
-		}
-		if !matches[i].item.SavedAt.Equal(matches[j].item.SavedAt) {
-			return matches[i].item.SavedAt.After(matches[j].item.SavedAt)
-		}
-		return matches[i].item.Key() < matches[j].item.Key()
-	})
-	total := len(matches)
+	total := len(order)
 	result := SearchResult{Total: total, Offset: q.Offset, Items: make([]SearchItem, 0)}
 	if q.Offset >= total {
 		return result, nil
@@ -127,15 +164,101 @@ func searchItemsContext(ctx context.Context, items []model.Item, bodies []string
 	if q.Limit > 0 && q.Offset+q.Limit < end {
 		end = q.Offset + q.Limit
 	}
-	for _, m := range matches[q.Offset:end] {
+	reader := newReader()
+	defer reader.Release()
+	for _, idx := range order[q.Offset:end] {
 		if err := ctx.Err(); err != nil {
 			return SearchResult{}, err
 		}
-		result.Items = append(result.Items, summarize(m.item, m.body, terms, fold))
+		i := int(idx)
+		result.Items = append(result.Items, src.Summary(i, reader.Body(i), terms, fold))
 	}
 	result.Count = len(result.Items)
 	result.HasMore = end < total
 	return result, nil
+}
+
+func scanMatches(ctx context.Context, src searchSource, q SearchQuery, terms []string, query string, fold bool, newReader func() bodyReader) ([]int32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	itemCount := src.Len()
+	if itemCount == 0 {
+		return nil, nil
+	}
+	scores := make([]int32, itemCount)
+	if len(terms) == 0 {
+		for i := range itemCount {
+			if i&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if src.Filtered(i, q) {
+				scores[i] = 1
+			}
+		}
+	} else {
+		workers := min(runtime.GOMAXPROCS(0), 8, itemCount)
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				reader := newReader()
+				defer reader.Release()
+				for {
+					if ctx.Err() != nil {
+						return
+					}
+					i := int(next.Add(1) - 1)
+					if i >= itemCount {
+						return
+					}
+					if !src.Filtered(i, q) {
+						continue
+					}
+					score, ok := src.Score(i, reader.Body(i), terms, query, fold)
+					if ok {
+						scores[i] = int32(score)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	count := 0
+	for _, s := range scores {
+		if s > 0 {
+			count++
+		}
+	}
+	order := make([]int32, 0, count)
+	for i, s := range scores {
+		if s > 0 {
+			order = append(order, int32(i))
+		}
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		sa, sb := scores[a], scores[b]
+		if sa != sb {
+			return sa > sb
+		}
+		return src.Before(int(a), int(b))
+	})
+	return order, nil
+}
+
+func lessItemKey(a, b model.Item) bool {
+	if a.Source != b.Source {
+		return a.Source < b.Source
+	}
+	return a.ExternalID < b.ExternalID
 }
 
 func matchesFilters(it model.Item, q SearchQuery) bool {
@@ -203,13 +326,6 @@ func tagsContainFold(tags []string, lowerNeedle string, fold bool) bool {
 	return false
 }
 
-func bodyAt(items []model.Item, bodies []string, i int) string {
-	if bodies != nil && i < len(bodies) {
-		return bodies[i]
-	}
-	return items[i].Body
-}
-
 func summarize(it model.Item, body string, terms []string, fold bool) SearchItem {
 	out := SearchItem{
 		Key:       it.Key(),
@@ -258,8 +374,7 @@ func makeSnippet(body string, terms []string, fold bool, maxRunes int) string {
 			end++
 		}
 	}
-	raw := strings.Join(strings.Fields(body[start:end]), " ")
-	text, clipped := truncateRunes(raw, maxRunes)
+	text, clipped := joinFieldsPrefix(body[start:end], maxRunes)
 	if text == "" {
 		return ""
 	}
@@ -272,18 +387,38 @@ func makeSnippet(body string, terms []string, fold bool, maxRunes int) string {
 	return text
 }
 
-func truncateRunes(s string, max int) (string, bool) {
-	if max <= 0 || utf8.RuneCountInString(s) <= max {
-		return s, false
-	}
-	i := 0
-	for idx := range s {
-		if i == max {
-			return s[:idx], true
+func joinFieldsPrefix(s string, maxRunes int) (string, bool) {
+	var b strings.Builder
+	b.Grow(min(len(s), maxRunes*3))
+	count := 0
+	started := false
+	pendingSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if started {
+				pendingSpace = true
+			}
+			continue
 		}
-		i++
+		if pendingSpace {
+			if count >= maxRunes {
+				return b.String(), true
+			}
+			b.WriteByte(' ')
+			count++
+			pendingSpace = false
+			if count >= maxRunes {
+				return b.String(), true
+			}
+		}
+		if count >= maxRunes {
+			return b.String(), true
+		}
+		b.WriteRune(r)
+		count++
+		started = true
 	}
-	return s, false
+	return b.String(), false
 }
 
 func sliceBody(body string, offset, max int) (string, int, bool) {

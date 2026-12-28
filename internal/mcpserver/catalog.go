@@ -7,31 +7,33 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
+	"runtime/debug"
 	"sync"
-	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"collect/internal/model"
 	"collect/internal/store"
 )
 
-type Catalog struct {
-	path string
+const defaultIdleRelease = 30 * time.Second
 
-	mu      sync.Mutex
-	current *snapshot
+type Catalog struct {
+	path        string
+	idleRelease time.Duration
+
+	mu       sync.Mutex
+	current  *snapshot
+	lastUsed time.Time
+	timer    *time.Timer
 }
 
 type snapshot struct {
-	stamp fileStamp
-	info  os.FileInfo
-	store *store.Snapshot
-	items []model.Item
-	index map[string]int
-
-	bodiesMu sync.Mutex
-	bodies   []string
+	stamp   fileStamp
+	info    os.FileInfo
+	path    string
+	data    *dataset
+	readers sync.Pool
 }
 
 type fileStamp struct {
@@ -40,7 +42,10 @@ type fileStamp struct {
 }
 
 func NewCatalog(dataDir string) *Catalog {
-	return &Catalog{path: filepath.Join(dataDir, "items.json")}
+	return &Catalog{
+		path:        filepath.Join(dataDir, "items.json"),
+		idleRelease: defaultIdleRelease,
+	}
 }
 
 func (c *Catalog) Search(q SearchQuery) (SearchResult, error) {
@@ -59,14 +64,7 @@ func (c *Catalog) SearchContext(ctx context.Context, q SearchQuery) (SearchResul
 	if err != nil {
 		return SearchResult{}, err
 	}
-	var bodies []string
-	if norm.Query != "" {
-		bodies, err = snap.fullBodies(ctx)
-		if err != nil {
-			return SearchResult{}, err
-		}
-	}
-	return searchItemsContext(ctx, snap.items, bodies, norm)
+	return runSearch(ctx, snap.data, norm, snap.newBodyReader)
 }
 
 func (c *Catalog) Item(key string) (model.Item, bool, error) {
@@ -74,11 +72,18 @@ func (c *Catalog) Item(key string) (model.Item, bool, error) {
 	if err != nil {
 		return model.Item{}, false, err
 	}
-	pos, ok := snap.index[key]
+	idx, ok := snap.data.index(key)
 	if !ok {
 		return model.Item{}, false, nil
 	}
-	return snap.store.WithContent(snap.items[pos]), true, nil
+	it := snap.data.item(idx)
+	if snap.data.offloaded(idx) {
+		reader := store.NewContentReader(c.path)
+		if body, ok := reader.BodyParts(it.Source, it.ExternalID); ok {
+			it.Body = string(body)
+		}
+	}
+	return it, true, nil
 }
 
 func (c *Catalog) snapshot() (*snapshot, error) {
@@ -92,25 +97,57 @@ func (c *Catalog) snapshot() (*snapshot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current != nil && c.current.sameFile(info) {
+		c.touchLocked()
 		return c.current, nil
 	}
-	ro, err := store.OpenSnapshot(c.path)
+	data, err := loadDataset(c.path, info.Size())
 	if err != nil {
 		return nil, fmt.Errorf("load Collect data file %s: %w", c.path, err)
-	}
-	items := ro.Items()
-	index := make(map[string]int, len(items))
-	for i, it := range items {
-		index[it.Key()] = i
 	}
 	c.current = &snapshot{
 		stamp: fileStamp{modTime: info.ModTime(), size: info.Size()},
 		info:  info,
-		store: ro,
-		items: items,
-		index: index,
+		path:  c.path,
+		data:  data,
 	}
+	c.touchLocked()
 	return c.current, nil
+}
+
+func (c *Catalog) touchLocked() {
+	c.lastUsed = time.Now()
+	if c.idleRelease <= 0 {
+		return
+	}
+	if c.timer == nil {
+		c.timer = time.AfterFunc(c.idleRelease, c.expire)
+		return
+	}
+	c.timer.Reset(c.idleRelease)
+}
+
+func (c *Catalog) expire() {
+	c.mu.Lock()
+	if c.current == nil {
+		if c.timer != nil {
+			c.timer.Stop()
+			c.timer = nil
+		}
+		c.mu.Unlock()
+		return
+	}
+	if wait := c.idleRelease - time.Since(c.lastUsed); wait > 0 {
+		c.timer.Reset(wait)
+		c.mu.Unlock()
+		return
+	}
+	c.current = nil
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.mu.Unlock()
+	debug.FreeOSMemory()
 }
 
 func (sn *snapshot) sameFile(info os.FileInfo) bool {
@@ -120,61 +157,34 @@ func (sn *snapshot) sameFile(info os.FileInfo) bool {
 		os.SameFile(sn.info, info)
 }
 
-func (sn *snapshot) fullBodies(ctx context.Context) ([]string, error) {
-	sn.bodiesMu.Lock()
-	defer sn.bodiesMu.Unlock()
-	if sn.bodies != nil {
-		return sn.bodies, nil
+func (sn *snapshot) newBodyReader() bodyReader {
+	if r, ok := sn.readers.Get().(*snapshotBodyReader); ok {
+		return r
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return &snapshotBodyReader{
+		data:    sn.data,
+		content: store.NewContentReader(sn.path),
+		pool:    &sn.readers,
 	}
-	bodies, complete, err := sn.loadBodies(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if complete {
-		sn.bodies = bodies
-	}
-	return bodies, nil
 }
 
-func (sn *snapshot) loadBodies(ctx context.Context) ([]string, bool, error) {
-	bodies := make([]string, len(sn.items))
-	workers := min(runtime.GOMAXPROCS(0), 8, len(sn.items))
-	if workers < 1 {
-		workers = 1
+type snapshotBodyReader struct {
+	data    *dataset
+	content *store.ContentReader
+	pool    *sync.Pool
+}
+
+func (r *snapshotBodyReader) Body(i int) string {
+	if !r.data.offloaded(i) {
+		return r.data.inlineBody(i)
 	}
-	var next atomic.Int64
-	var degraded atomic.Bool
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for range workers {
-		go func() {
-			defer wg.Done()
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				i := int(next.Add(1) - 1)
-				if i >= len(sn.items) {
-					return
-				}
-				it := sn.items[i]
-				if content, ok := sn.store.StoredContent(it.Key()); ok {
-					bodies[i] = content.Body
-				} else if it.Offloaded {
-					bodies[i] = it.Body
-					degraded.Store(true)
-				} else {
-					bodies[i] = it.Body
-				}
-			}
-		}()
+	body, ok := r.content.BodyParts(r.data.source(i), r.data.externalID(i))
+	if !ok || len(body) == 0 {
+		return ""
 	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	return bodies, !degraded.Load(), nil
+	return unsafe.String(unsafe.SliceData(body), len(body))
+}
+
+func (r *snapshotBodyReader) Release() {
+	r.pool.Put(r)
 }
