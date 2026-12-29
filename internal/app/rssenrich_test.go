@@ -18,6 +18,65 @@ import (
 	"collect/internal/store"
 )
 
+func TestRSSEnrichmentSkipsVideoPagesAndMarksEmptyExtractionChecked(t *testing.T) {
+	orig := fetchRSSArticle
+	var mu sync.Mutex
+	var fetched []string
+	fetchRSSArticle = func(_ context.Context, raw string) (rss.ExtractedArticle, error) {
+		mu.Lock()
+		fetched = append(fetched, raw)
+		mu.Unlock()
+		return rss.ExtractedArticle{}, nil
+	}
+	t.Cleanup(func() { fetchRSSArticle = orig })
+
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	items := []model.Item{
+		{
+			Source: model.SourceRSS, ExternalID: "yt-1", Kind: model.KindArticle, Title: "Video",
+			URL: "https://www.youtube.com/watch?v=vid-1", FeedURL: "https://example.com/feed.xml",
+			Unread: true, SavedAt: base,
+		},
+		{
+			Source: model.SourceRSS, ExternalID: "empty-1", Kind: model.KindArticle, Title: "Empty Story",
+			Body: "short feed summary", URL: "https://example.com/empty", FeedURL: "https://example.com/feed.xml",
+			Unread: true, SavedAt: base.Add(-time.Minute),
+		},
+	}
+	var dataDir string
+	root := func(cx *core.Scope) core.Node {
+		dataDir = cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		st, _ := store.Open(filepath.Join(dataDir, "items.json"))
+		st.Upsert(items)
+		_ = st.Close()
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{
+			Feeds:       []feedSettings{{URL: "https://example.com/feed.xml", Title: "Feed"}},
+			FeedsSeeded: true,
+		})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root,
+		nsgotest.Size(1240, 800),
+		nsgotest.Idiom(core.IdiomDesktop),
+	)
+	waitText(t, app, "COLLECT")
+	if dataDir == "" {
+		t.Fatal("Root wrapper did not capture DataDir")
+	}
+	got := waitStoredItem(t, app, dataDir, "rss:empty-1", func(it model.Item) bool {
+		return it.FullTextChecked && it.HTMLChecked
+	})
+	if !got.FullTextChecked || !got.HTMLChecked || got.FullText {
+		t.Fatalf("empty extraction item = %+v", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(fetched) != 1 || fetched[0] != "https://example.com/empty" {
+		t.Fatalf("article fetches = %v, want only the empty article", fetched)
+	}
+}
+
 func TestRSSEnrichmentRunsConcurrentWorkersWithBound(t *testing.T) {
 	orig := fetchRSSArticle
 	total := rssEnrichWorkers + 4

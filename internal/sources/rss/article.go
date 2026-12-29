@@ -67,7 +67,25 @@ func NeedsFullText(it model.Item) bool {
 	if it.Source != model.SourceRSS || it.Kind != model.KindArticle || it.HTMLChecked || it.ExtractedHTML != "" {
 		return false
 	}
-	return FullTextURL(it) != ""
+	rawURL := FullTextURL(it)
+	return rawURL != "" && !isVideoPageURL(rawURL)
+}
+
+func isVideoPageURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "youtu.be" {
+		return true
+	}
+	for _, suffix := range []string{"youtube.com", "youtube-nocookie.com"} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func ApplyExtracted(it model.Item, extracted ExtractedArticle) (model.Item, bool) {
@@ -76,29 +94,25 @@ func ApplyExtracted(it model.Item, extracted ExtractedArticle) (model.Item, bool
 	if text == "" && htmlOut != "" {
 		text = HTMLToText(htmlOut)
 	}
-	if text == "" {
-		return it, false
-	}
-	if len(text) <= len(strings.TrimSpace(it.Body)) {
-		changed := false
-		if !it.FullTextChecked {
-			it.FullTextChecked = true
-			changed = true
+	bodyChanged := false
+	if text != "" && len(text) > len(strings.TrimSpace(it.Body)) {
+		it.Body = text
+		if htmlOut != "" {
+			it.ExtractedHTML = htmlOut
 		}
-		if !it.HTMLChecked {
-			it.HTMLChecked = true
-			changed = true
-		}
-		return it, changed
+		it.FullText = true
+		bodyChanged = true
 	}
-	it.Body = text
-	if htmlOut != "" {
-		it.ExtractedHTML = htmlOut
+	flagsChanged := false
+	if !it.FullTextChecked {
+		it.FullTextChecked = true
+		flagsChanged = true
 	}
-	it.FullText = true
-	it.FullTextChecked = true
-	it.HTMLChecked = true
-	return it, true
+	if !it.HTMLChecked {
+		it.HTMLChecked = true
+		flagsChanged = true
+	}
+	return it, bodyChanged || flagsChanged
 }
 
 var (
