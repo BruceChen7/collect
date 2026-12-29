@@ -144,7 +144,7 @@ func updateProgress(cx *core.Scope, pg page, v UpdateView) core.Node {
 		if !pg.compact {
 			size = 12
 		}
-		pct := ui.Tabular(pg.text(fmt.Sprintf("%d%%", int(value+0.5)), size, core.FontWeightNormal, colors.Muted))
+		pct := tabular(pg.text(fmt.Sprintf("%d%%", int(value+0.5)), size, core.FontWeightNormal, colors.Muted))
 		children = append(children, pct)
 	}
 	return core.View{
@@ -196,7 +196,7 @@ func updateNotesDisclosure(cx *core.Scope, pg page, v UpdateView, open *core.Sig
 						Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
 						MinHeight: core.Pt(44), Padding: core.Edges{Top: 10, Right: 2, Bottom: 10, Left: 2},
 						Hover:        &core.Style{Background: c.Hover()},
-						FocusVisible: ui.FocusRing(cx, -2),
+						FocusVisible: ui.FocusRing(-2),
 					}
 				},
 				Children: []core.Node{
@@ -263,7 +263,7 @@ func buildUpdateBody(cx *core.Scope, pg page, v UpdateView, notesOpen *core.Sign
 		Children: []core.Node{
 			pg.text("当前版本", labelSize, core.FontWeightMedium, colors.Text),
 			spacer(),
-			ui.Tabular(pg.text(updateVersionText(v), labelSize, core.FontWeightNormal, colors.Muted)),
+			tabular(pg.text(updateVersionText(v), labelSize, core.FontWeightNormal, colors.Muted)),
 		},
 	}
 
@@ -280,7 +280,7 @@ func buildUpdateBody(cx *core.Scope, pg page, v UpdateView, notesOpen *core.Sign
 		statusCopy = append(statusCopy, detailText)
 	}
 	if metaText := updateCheckMeta(v); metaText != "" {
-		meta := ui.Tabular(pg.text(metaText, metaSize, core.FontWeightNormal, colors.Muted))
+		meta := tabular(pg.text(metaText, metaSize, core.FontWeightNormal, colors.Muted))
 		meta.Style.LineHeight = metaSize * 1.45
 		statusCopy = append(statusCopy, meta)
 	}

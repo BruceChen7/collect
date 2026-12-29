@@ -34,6 +34,11 @@ func (pg page) text(content string, size core.Points, weight core.FontWeight, co
 	return kit.Txt(pg.cx, content, size, weight, color)
 }
 
+func tabular(t core.Text) core.Text {
+	t.Style.FontVariant = core.FontTabularNums
+	return t
+}
+
 func (pg page) textf(fn func() string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
 	return kit.Txtf(pg.cx, fn, size, weight, color)
 }

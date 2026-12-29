@@ -19,11 +19,14 @@ import (
 // from ui.ColorsOf or the theme palette, so light/dark follow the theme.
 
 func Txt(cx *core.Scope, content string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
-	return ui.Text(content, size, weight, color)
+	return core.Text{Content: content, Style: core.Style{FontSize: size, FontWeight: weight},
+		StyleFunc: func() core.Style { return core.Style{Color: color()} }}
 }
 
 func Txtf(cx *core.Scope, fn func() string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
-	return ui.Textf(fn, size, weight, color)
+	t := Txt(cx, "", size, weight, color)
+	t.ContentFunc = fn
+	return t
 }
 
 func Col(style core.Style, children ...core.Node) core.View {

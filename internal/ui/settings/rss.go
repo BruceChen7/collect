@@ -176,7 +176,7 @@ func rssFeedRow(cx *core.Scope, pg page, item func() FeedRow, index func() int, 
 				core.Icon{
 					SVG:       lucide.TriangleAlert(),
 					Style:     core.Style{Width: core.Pt(12), Height: core.Pt(12), FlexShrink: core.NoShrink},
-					StyleFunc: ui.Colored(c.Danger),
+					StyleFunc: func() core.Style { return core.Style{Color: c.Danger()} },
 				},
 				status,
 			)

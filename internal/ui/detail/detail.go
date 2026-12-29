@@ -674,7 +674,7 @@ func primaryOpenButton(cx *core.Scope, p Props) core.Node {
 				Hover:        &core.Style{Gradients: uikit.ActionHoverGradient(cx)},
 				Active:       &core.Style{Background: pal.AccentPressed},
 				Disabled:     &core.Style{Opacity: core.Alpha(0.4)},
-				FocusVisible: ui.FocusRing(cx, 2),
+				FocusVisible: ui.FocusRing(2),
 			}
 		},
 		Children: []core.Node{

@@ -10,6 +10,9 @@ updates:
   automatic: true
   interval: 24h
 
+sign:
+  identity: "-"
+
 icon:
   png: assets/Icon.png
   apple: assets/AppIcon.icns

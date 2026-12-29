@@ -469,7 +469,7 @@ func railItem(cx *core.Scope, pg page, refs map[string]*core.Ref, tile core.Node
 				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
 				MinHeight: core.Pt(48), Padding: core.Symmetric(7, 8), CornerRadius: 9,
 				Hover:        &core.Style{Background: c.Hover()},
-				FocusVisible: ui.FocusRing(cx, -2),
+				FocusVisible: ui.FocusRing(-2),
 			}
 			if active() {
 				st.Background = cx.Palette().Selection
@@ -566,7 +566,7 @@ func mobileNavRow(cx *core.Scope, pg page, tile core.Node, key, title string, su
 				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
 				MinHeight: core.Pt(60), Padding: core.Symmetric(10, 8), CornerRadius: 12,
 				Hover:        &core.Style{Background: c.Hover()},
-				FocusVisible: ui.FocusRing(cx, -2),
+				FocusVisible: ui.FocusRing(-2),
 			}
 		},
 		Children: []core.Node{
