@@ -32,6 +32,22 @@ func TestNeedsFullTextAndApply(t *testing.T) {
 		{"non-http url", func(x *model.Item) { x.Body = ""; x.URL = "file:///tmp/a.html" }},
 		{"other source", func(x *model.Item) { x.Source = model.SourceRaindrop }},
 		{"not article", func(x *model.Item) { x.Kind = model.KindLink }},
+		{"youtube watch", func(x *model.Item) {
+			x.Body = ""
+			x.URL = "https://www.youtube.com/watch?v=vid-1"
+		}},
+		{"youtube short link", func(x *model.Item) {
+			x.Body = ""
+			x.URL = "https://youtu.be/vid-1"
+		}},
+		{"youtube article url in body", func(x *model.Item) {
+			x.URL = "https://news.ycombinator.com/item?id=1"
+			x.Body = "Article URL: https://www.youtube.com/watch?v=vid-1 Comments URL: https://news.ycombinator.com/item?id=1"
+		}},
+		{"youtube music", func(x *model.Item) {
+			x.Body = ""
+			x.URL = "https://music.youtube.com/watch?v=vid-1"
+		}},
 	}
 	for _, c := range cases {
 		x := it
@@ -52,10 +68,14 @@ func TestNeedsFullTextAndApply(t *testing.T) {
 		t.Fatal("legacy extracted text without HTML should backfill rich HTML")
 	}
 
-	if got, changed := ApplyExtracted(it, ExtractedArticle{}); changed || got.FullTextChecked {
-		t.Fatalf("empty extraction changed item: %+v changed=%v", got, changed)
+	got, changed := ApplyExtracted(it, ExtractedArticle{})
+	if !changed || got.Body != summary || got.FullText || !got.FullTextChecked || !got.HTMLChecked || got.ExtractedHTML != "" {
+		t.Fatalf("empty extraction = %+v changed=%v", got, changed)
 	}
-	got, changed := ApplyExtracted(it, ExtractedArticle{Text: "tiny", HTML: "<p>tiny</p>"})
+	if NeedsFullText(got) {
+		t.Fatal("empty extraction still needs full text")
+	}
+	got, changed = ApplyExtracted(it, ExtractedArticle{Text: "tiny", HTML: "<p>tiny</p>"})
 	if !changed || got.Body != summary || got.FullText || !got.FullTextChecked || !got.HTMLChecked || got.ExtractedHTML != "" {
 		t.Fatalf("shorter extraction = %+v changed=%v", got, changed)
 	}
