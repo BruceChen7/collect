@@ -111,6 +111,66 @@ func TestRSSFetchIncrementalStopsAfterKnownItems(t *testing.T) {
 	}
 }
 
+func TestRSSFetchIncrementalStopsBeforeKnownContent(t *testing.T) {
+	var feed strings.Builder
+	feed.WriteString(`<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Heavy</title>`)
+	for i := 0; i < 5; i++ {
+		fmt.Fprintf(&feed, `<item><title>Item %d</title><link>https://example.com/%d</link><description>small</description><content:encoded><![CDATA[<p>%s</p>]]></content:encoded></item>`, i, i, strings.Repeat("x", 100<<10))
+	}
+	feed.WriteString(`</channel></rss>`)
+	total := int64(feed.Len())
+	var read atomic.Int64
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       &countingReadCloser{Reader: strings.NewReader(feed.String()), read: &read},
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+	known := func(id string) bool { return true }
+	items, err := (&RSS{HTTP: client}).FetchIncremental(context.Background(), &Feed{URL: "https://example.com/feed"}, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %d, want 0 when head item is already known", len(items))
+	}
+	if got := read.Load(); got >= total/10 {
+		t.Fatalf("read %d of %d bytes, known item content was still downloaded", got, total)
+	}
+}
+
+func TestAtomFetchIncrementalStopsBeforeKnownContent(t *testing.T) {
+	var feed strings.Builder
+	feed.WriteString(`<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Heavy</title>`)
+	for i := 0; i < 5; i++ {
+		fmt.Fprintf(&feed, `<entry><title>Item %d</title><link href="https://example.com/%d"/><id>urn:%d</id><content type="html"><![CDATA[<p>%s</p>]]></content></entry>`, i, i, i, strings.Repeat("x", 100<<10))
+	}
+	feed.WriteString(`</feed>`)
+	total := int64(feed.Len())
+	var read atomic.Int64
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       &countingReadCloser{Reader: strings.NewReader(feed.String()), read: &read},
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+	known := func(id string) bool { return true }
+	items, err := (&RSS{HTTP: client}).FetchIncremental(context.Background(), &Feed{URL: "https://example.com/feed"}, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %d, want 0 when head entry is already known", len(items))
+	}
+	if got := read.Load(); got >= total/10 {
+		t.Fatalf("read %d of %d bytes, known entry content was still downloaded", got, total)
+	}
+}
+
 func TestRSSFetchIncrementalKeepsNewHeadItems(t *testing.T) {
 	var feed strings.Builder
 	feed.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Mixed</title>`)
@@ -159,6 +219,22 @@ func TestRSSFetchConditional304(t *testing.T) {
 	items, err = a.Fetch(context.Background(), f)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("304 fetch: items=%d err=%v, want 0/nil", len(items), err)
+	}
+}
+
+func TestParseFeedCapsItemsPerFeed(t *testing.T) {
+	var feed strings.Builder
+	feed.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Many</title>`)
+	for i := 0; i < rssMaxItemsPerFeed+20; i++ {
+		fmt.Fprintf(&feed, `<item><title>Item %d</title><link>https://example.com/%d</link><description>body</description></item>`, i, i)
+	}
+	feed.WriteString(`</channel></rss>`)
+	items, err := ParseFeed([]byte(feed.String()), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != rssMaxItemsPerFeed {
+		t.Fatalf("items = %d, want capped at %d", len(items), rssMaxItemsPerFeed)
 	}
 }
 

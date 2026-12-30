@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 func (a *app) syncAll() {
 	a.syncRaindrop()
-	a.syncRSS(false)
+	a.syncRSSRefresh()
 	a.syncTelegram()
 	if a.ytView.Get().connected() {
 		a.syncYouTube(false)
@@ -75,8 +76,9 @@ type feedValidators struct {
 }
 
 const (
-	rssFetchWorkers = 4
-	rssFeedTimeout  = 45 * time.Second
+	rssFetchWorkers      = 4
+	rssFeedTimeout       = 45 * time.Second
+	rssAutoSyncFeedBatch = 50
 )
 
 func newRSSFeedHTTPClient() *http.Client {
@@ -253,8 +255,47 @@ func (a *app) setRSSBusy(on bool) {
 	a.setSourceBusy(model.SourceRSS, on)
 }
 
+func rssAutoSyncSnapshot(feeds []feedSettings) []feedSettings {
+	if len(feeds) <= rssAutoSyncFeedBatch {
+		return feeds
+	}
+	type indexedFeed struct {
+		index int
+		feed  feedSettings
+	}
+	ordered := make([]indexedFeed, len(feeds))
+	for i, f := range feeds {
+		ordered[i] = indexedFeed{index: i, feed: f}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		a, b := ordered[i].feed.LastSyncedAt, ordered[j].feed.LastSyncedAt
+		if !a.Equal(b) {
+			return a.Before(b)
+		}
+		return ordered[i].index < ordered[j].index
+	})
+	out := make([]feedSettings, 0, rssAutoSyncFeedBatch)
+	for _, o := range ordered[:rssAutoSyncFeedBatch] {
+		out = append(out, o.feed)
+	}
+	return out
+}
+
+type rssSyncOptions struct {
+	auto  bool
+	batch bool
+}
+
 func (a *app) syncRSS(auto bool) {
-	if auto {
+	a.syncRSSWith(rssSyncOptions{auto: auto, batch: auto})
+}
+
+func (a *app) syncRSSRefresh() {
+	a.syncRSSWith(rssSyncOptions{batch: true})
+}
+
+func (a *app) syncRSSWith(opts rssSyncOptions) {
+	if opts.auto {
 		if !a.canBackgroundFetch() {
 			return
 		}
@@ -264,13 +305,17 @@ func (a *app) syncRSS(auto bool) {
 	}
 	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
 	if len(snapshot) == 0 {
-		if !auto {
+		if !opts.auto {
 			a.setFeedback("RSS 未同步：还没有订阅，在「设置」里添加或导入 OPML。")
 		}
 		return
 	}
+	totalFeeds := len(snapshot)
+	if opts.batch {
+		snapshot = rssAutoSyncSnapshot(snapshot)
+	}
 	if a.sourceIsBusy(model.SourceRSS) {
-		if !auto {
+		if !opts.auto {
 			a.setFeedback("RSS 同步已在进行中。")
 		}
 		return
@@ -278,7 +323,7 @@ func (a *app) syncRSS(auto bool) {
 	syncStarted := time.Now()
 	a.setRSSBusy(true)
 	a.rssPoll.mark(syncStarted)
-	if !auto {
+	if !opts.auto {
 		a.setStatus("正在轮询 RSS…")
 	}
 	cx := a.cx
@@ -322,6 +367,7 @@ func (a *app) syncRSS(auto bool) {
 				if !ok {
 					continue
 				}
+				s.Feeds[i].LastSyncedAt = syncStarted
 				s.Feeds[i].ConsecutiveFailures = outcome.nextFailures(s.Feeds[i].ConsecutiveFailures)
 				if outcome.failed {
 					continue
@@ -352,8 +398,11 @@ func (a *app) syncRSS(auto bool) {
 			if failures > 0 {
 				msg += fmt.Sprintf(" 其中 %d 个订阅失败。", failures)
 			}
+			if len(snapshot) < totalFeeds {
+				msg += fmt.Sprintf(" 本次轮转刷新 %d/%d 个订阅（优先最久未同步）。", len(snapshot), totalFeeds)
+			}
 			msg += rssPersistenceSuffix(settingsErr, reloadErr)
-			if shouldReportRSSPoll(auto, settingsErr, reloadErr, added, failures) {
+			if shouldReportRSSPoll(opts.auto, settingsErr, reloadErr, added, failures) {
 				a.setFeedback(msg)
 			}
 		})

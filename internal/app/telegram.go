@@ -29,13 +29,14 @@ const (
 	secretTelegramAPIHash    = "telegram_api_hash"
 	secretTelegramSessionKey = "telegram_session_key"
 
-	telegramOpTimeout        = 10 * time.Minute
-	telegramDeleteTimeout    = 60 * time.Second
-	telegramThumbTimeout     = 2 * time.Minute
-	telegramThumbMaxBytes    = 32 << 20
-	telegramOriginalTimeout  = 2 * time.Minute
-	telegramOriginalMaxBytes = 32 << 20
-	telegramReconcileTimeout = 3 * time.Minute
+	telegramOpTimeout          = 10 * time.Minute
+	telegramDeleteTimeout      = 60 * time.Second
+	telegramThumbTimeout       = 2 * time.Minute
+	telegramThumbMaxBytes      = 32 << 20
+	telegramOriginalTimeout    = 2 * time.Minute
+	telegramOriginalMaxBytes   = 32 << 20
+	telegramReconcileTimeout   = 3 * time.Minute
+	telegramThumbPrefetchBatch = 20
 )
 
 var errTelegramNotLoggedIn = errors.New("telegram: not logged in")
@@ -1325,6 +1326,9 @@ func (a *app) startTelegramThumbPrefetch() {
 		return
 	}
 	candidates := a.thumbPrefetchCandidates()
+	if len(candidates) > telegramThumbPrefetchBatch {
+		candidates = candidates[:telegramThumbPrefetchBatch]
+	}
 	if len(candidates) == 0 {
 		return
 	}
