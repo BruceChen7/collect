@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"collect/internal/sources/rss"
 	settingsui "collect/internal/ui/settings"
@@ -38,6 +39,7 @@ type settings struct {
 	Feeds                  []feedSettings           `json:"feeds,omitempty"`
 	FeedsSeeded            bool                     `json:"feeds_seeded,omitempty"`
 	RSSPollIntervalMinutes int                      `json:"rss_poll_interval_minutes,omitempty"`
+	RSSLastSyncAt          time.Time                `json:"rss_last_sync_at,omitempty"`
 	SyncWorkerURL          string                   `json:"sync_worker_url,omitempty"`
 	YouTubeCustomClientID  string                   `json:"youtube_custom_client_id,omitempty"`
 	YouTubeLikedChosen     bool                     `json:"youtube_liked_chosen,omitempty"`

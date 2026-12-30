@@ -293,10 +293,16 @@ func Root(cx *core.Scope) core.Node {
 		return true
 	}, core.BackOptions{Takes: canLeaveDetail})
 
+	a.rssPoll.mark(a.cfg.RSSLastSyncAt)
 	a.refreshTokenState()
 	a.refreshTelegramState()
 	a.refreshYouTubeState()
 	a.refreshSyncState()
+	cx.OnNetworkChange(func(n core.Network) {
+		if n.Online && !n.Expensive {
+			a.onBackgroundNetworkAvailable()
+		}
+	})
 	prevLifecycle := a.cx.Env().Lifecycle()
 	a.cx.Effect(func() {
 		lc := a.cx.Env().Lifecycle()

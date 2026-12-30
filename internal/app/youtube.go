@@ -84,7 +84,7 @@ func (a *app) refreshYouTubeState() {
 }
 
 func (a *app) tryAutoSyncYouTube() {
-	if !autoYouTubeSyncOnLaunch {
+	if !autoYouTubeSyncOnLaunch || !a.canBackgroundFetch() {
 		return
 	}
 	v := a.ytView.Get()

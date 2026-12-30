@@ -150,7 +150,7 @@ type rssIndexedResult struct {
 	res   rssFeedResult
 }
 
-func fetchRSSFeedsEach(adapter *rss.RSS, snapshot []feedSettings, each func(index int, res rssFeedResult)) {
+func fetchRSSFeedsEach(adapter *rss.RSS, snapshot []feedSettings, known func(string) bool, each func(index int, res rssFeedResult)) {
 	jobs := make(chan int)
 	results := make(chan rssIndexedResult)
 	workers := rssFetchWorkers
@@ -165,7 +165,15 @@ func fetchRSSFeedsEach(adapter *rss.RSS, snapshot []feedSettings, each func(inde
 			for i := range jobs {
 				state := sourceFeedFromSettings(snapshot[i])
 				ctx, cancel := context.WithTimeout(context.Background(), rssFeedTimeout)
-				items, err := adapter.Fetch(ctx, &state)
+				var (
+					items []model.Item
+					err   error
+				)
+				if known != nil {
+					items, err = adapter.FetchIncremental(ctx, &state, known)
+				} else {
+					items, err = adapter.Fetch(ctx, &state)
+				}
 				cancel()
 				res := rssFeedResult{err: err}
 				if err == nil {
@@ -194,7 +202,7 @@ func fetchRSSFeedsEach(adapter *rss.RSS, snapshot []feedSettings, each func(inde
 
 func fetchRSSFeeds(adapter *rss.RSS, snapshot []feedSettings) ([]model.Item, map[string]rssFeedOutcome, error) {
 	results := make([]rssFeedResult, len(snapshot))
-	fetchRSSFeedsEach(adapter, snapshot, func(index int, res rssFeedResult) {
+	fetchRSSFeedsEach(adapter, snapshot, nil, func(index int, res rssFeedResult) {
 		results[index] = res
 	})
 	var all []model.Item
@@ -246,6 +254,14 @@ func (a *app) setRSSBusy(on bool) {
 }
 
 func (a *app) syncRSS(auto bool) {
+	if auto {
+		if !a.canBackgroundFetch() {
+			return
+		}
+		if !a.rssPoll.due(a.rssAutoIntervalMinutes(), time.Now()) {
+			return
+		}
+	}
 	snapshot := append([]feedSettings(nil), a.feedsSig.Get()...)
 	if len(snapshot) == 0 {
 		if !auto {
@@ -259,19 +275,21 @@ func (a *app) syncRSS(auto bool) {
 		}
 		return
 	}
+	syncStarted := time.Now()
 	a.setRSSBusy(true)
-	a.rssPoll.mark(time.Now())
+	a.rssPoll.mark(syncStarted)
 	if !auto {
 		a.setStatus("正在轮询 RSS…")
 	}
 	cx := a.cx
 	go func() {
 		adapter := &rss.RSS{HTTP: rssFeedHTTPClient}
+		known := func(externalID string) bool { return a.st.HasItem(model.SourceRSS, externalID) }
 		outcomes := make(map[string]rssFeedOutcome, len(snapshot))
 		containers := make(map[string]string)
 		var firstErr error
 		fetched, kept, added := 0, 0, 0
-		fetchRSSFeedsEach(adapter, snapshot, func(index int, res rssFeedResult) {
+		fetchRSSFeedsEach(adapter, snapshot, known, func(index int, res rssFeedResult) {
 			url := snapshot[index].URL
 			if !res.ok {
 				outcomes[url] = rssFeedOutcome{failed: true}
@@ -297,6 +315,7 @@ func (a *app) syncRSS(auto bool) {
 			added += addedItems
 		})
 		settingsErr := a.updateSettings(func(s *settings) {
+			s.RSSLastSyncAt = syncStarted
 			for i := range s.Feeds {
 				url := s.Feeds[i].URL
 				outcome, ok := outcomes[url]
@@ -316,6 +335,7 @@ func (a *app) syncRSS(auto bool) {
 		})
 		cx.Post(func() {
 			a.setRSSBusy(false)
+			a.cfg.RSSLastSyncAt = syncStarted
 			var reloadErr error
 			if settingsErr == nil {
 				reloadErr = a.reloadFeedsFromDisk()

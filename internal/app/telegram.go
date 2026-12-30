@@ -1154,7 +1154,7 @@ func (a *app) maybeDownloadSelectedThumb() {
 }
 
 func (a *app) maybeUpgradeTelegramOriginal(it model.Item) {
-	if !telegramOriginalEligible(it) {
+	if !a.canBackgroundFetch() || !telegramOriginalEligible(it) {
 		return
 	}
 	msgID, err := strconv.Atoi(it.ExternalID)
@@ -1318,7 +1318,7 @@ func telegramLiveThumbFetchMany(ctx context.Context, apiID int, apiHash string, 
 }
 
 func (a *app) startTelegramThumbPrefetch() {
-	if a.tgPrefetch.running() || a.tgThumb.running() || a.tgOp.blocks(a.sourceBusy.Get().Telegram) {
+	if !a.canBackgroundFetch() || a.tgPrefetch.running() || a.tgThumb.running() || a.tgOp.blocks(a.sourceBusy.Get().Telegram) {
 		return
 	}
 	if !a.telegramLoggedIn() || !telegramsrc.TelegramSessionFileExists(a.telegramSessionPath()) {

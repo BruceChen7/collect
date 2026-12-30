@@ -29,6 +29,7 @@ func (a *app) startRSSEnrichment() {
 	eligible := func(it model.Item) bool {
 		return rss.NeedsFullText(it) && !a.rssEnrich.triedKey(it.Key())
 	}
+	bulk := a.canBackgroundFetch()
 	var selectedItem model.Item
 	selectedFound := false
 	var candidates []model.Item
@@ -36,10 +37,10 @@ func (a *app) startRSSEnrichment() {
 		if it.Key() == selectedKey {
 			selectedItem = it
 			selectedFound = true
-		} else if len(candidates) < rssEnrichBatch && eligible(it) {
+		} else if bulk && len(candidates) < rssEnrichBatch && eligible(it) {
 			candidates = append(candidates, it)
 		}
-		if len(candidates) >= rssEnrichBatch && (selectedKey == "" || selectedFound) {
+		if (selectedKey == "" || selectedFound) && (!bulk || len(candidates) >= rssEnrichBatch) {
 			break
 		}
 	}

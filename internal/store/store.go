@@ -487,6 +487,14 @@ func (s *Store) Items() []model.Item {
 	return out
 }
 
+// HasItem reports whether the store already holds the given source item.
+func (s *Store) HasItem(source model.Source, externalID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.index[itemKey{source: source, externalID: externalID}]
+	return ok
+}
+
 // Upsert merges incoming items by Key. Local state (Starred, Unread) always
 // wins over the incoming copy; content fields refresh, except extracted
 // full-text state survives summary-only refreshes.

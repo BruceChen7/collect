@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -59,6 +61,78 @@ func TestParseFeedRSSAndAtom(t *testing.T) {
 	}
 	if atom[0].FullText {
 		t.Fatal("summary-only atom entry marked full text")
+	}
+}
+
+type countingReadCloser struct {
+	io.Reader
+	read *atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRSSFetchIncrementalStopsAfterKnownItems(t *testing.T) {
+	var feed strings.Builder
+	feed.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Big</title>`)
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&feed, `<item><title>Item %d</title><link>https://example.com/%d</link><guid>id-%d</guid><description>%s</description></item>`, i, i, i, strings.Repeat("x", 100<<10))
+	}
+	feed.WriteString(`</channel></rss>`)
+	total := int64(feed.Len())
+	var read atomic.Int64
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       &countingReadCloser{Reader: strings.NewReader(feed.String()), read: &read},
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+	known := func(id string) bool { return strings.HasPrefix(id, "id-") }
+	items, err := (&RSS{HTTP: client}).FetchIncremental(context.Background(), &Feed{URL: "https://example.com/feed"}, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != rssKnownStopRun {
+		t.Fatalf("items = %d, want %d after known-item early stop", len(items), rssKnownStopRun)
+	}
+	if got := read.Load(); got >= total/2 {
+		t.Fatalf("read %d of %d bytes, early stop did not cut download", got, total)
+	}
+}
+
+func TestRSSFetchIncrementalKeepsNewHeadItems(t *testing.T) {
+	var feed strings.Builder
+	feed.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Mixed</title>`)
+	for i := 0; i < 8; i++ {
+		fmt.Fprintf(&feed, `<item><title>Item %d</title><link>https://example.com/%d</link><guid>id-%d</guid><description>body</description></item>`, i, i, i)
+	}
+	feed.WriteString(`</channel></rss>`)
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(feed.String())),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+	known := func(id string) bool { return id != "id-0" }
+	items, err := (&RSS{HTTP: client}).FetchIncremental(context.Background(), &Feed{URL: "https://example.com/feed"}, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != rssKnownStopRun+1 || items[0].ExternalID != "id-0" {
+		t.Fatalf("items = %+v, want new head item plus %d known items", items, rssKnownStopRun)
 	}
 }
 

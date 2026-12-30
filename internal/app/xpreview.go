@@ -14,7 +14,7 @@ const xPreviewWorkers = 4
 var fetchXPreview = xsource.FetchXPreview
 
 func (a *app) startXPreviewEnrichment() {
-	if a.xPreview.running() {
+	if a.xPreview.running() || !a.canBackgroundFetch() {
 		return
 	}
 	var pending []model.Item

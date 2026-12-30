@@ -1,6 +1,7 @@
 package rss
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,6 +15,36 @@ import (
 
 	"collect/internal/model"
 )
+
+const (
+	rssMaxFeedBytes = 16 << 20
+	rssKnownStopRun = 3
+	atomNamespace   = "http://www.w3.org/2005/Atom"
+)
+
+type feedStop struct {
+	known func(string) bool
+	run   int
+}
+
+func newFeedStop(known func(string) bool) *feedStop {
+	if known == nil {
+		return nil
+	}
+	return &feedStop{known: known}
+}
+
+func (s *feedStop) hit(id string) bool {
+	if s == nil || s.known == nil {
+		return false
+	}
+	if s.known(id) {
+		s.run++
+		return s.run >= rssKnownStopRun
+	}
+	s.run = 0
+	return false
+}
 
 // Feed is one subscribed feed plus its conditional-request state. The caller
 // persists ETag/LastModified between polls.
@@ -35,6 +66,17 @@ func (a *RSS) Source() model.Source { return model.SourceRSS }
 // Fetch retrieves one feed and updates its validators. A 304 returns no
 // items and no error.
 func (a *RSS) Fetch(ctx context.Context, f *Feed) ([]model.Item, error) {
+	return a.fetch(ctx, f, nil)
+}
+
+// FetchIncremental fetches a feed, stopping early once several consecutive
+// items are already known. Feeds are usually newest-first, so this skips the
+// unchanged tail instead of downloading the whole history on every poll.
+func (a *RSS) FetchIncremental(ctx context.Context, f *Feed, known func(externalID string) bool) ([]model.Item, error) {
+	return a.fetch(ctx, f, known)
+}
+
+func (a *RSS) fetch(ctx context.Context, f *Feed, known func(string) bool) ([]model.Item, error) {
 	client := a.HTTP
 	if client == nil {
 		client = http.DefaultClient
@@ -68,15 +110,41 @@ func (a *RSS) Fetch(ctx context.Context, f *Feed) ([]model.Item, error) {
 	if lm := resp.Header.Get("Last-Modified"); lm != "" {
 		f.LastModified = lm
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	br := bufio.NewReader(resp.Body)
+	first, err := peekFeedByte(br)
 	if err != nil {
 		return nil, err
 	}
-	items, err := ParseFeed(data, f.Title, f.URL)
-	if err != nil {
-		return nil, err
+	if first == '{' {
+		data, err := io.ReadAll(io.LimitReader(br, rssMaxFeedBytes))
+		if err != nil {
+			return nil, err
+		}
+		return parseJSONFeed(data, f.Title, f.URL)
+	}
+	dec := xml.NewDecoder(io.LimitReader(br, rssMaxFeedBytes))
+	items, ok := decodeXMLFeed(dec, f.Title, f.URL, newFeedStop(known))
+	if !ok {
+		return nil, fmt.Errorf("rss: unrecognized feed format (expected RSS, Atom, or JSON Feed)")
 	}
 	return items, nil
+}
+
+func peekFeedByte(r *bufio.Reader) (byte, error) {
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		}
+		if err := r.UnreadByte(); err != nil {
+			return 0, err
+		}
+		return b, nil
+	}
 }
 
 // ParseFeed decodes one feed document (RSS 2.0, Atom, or JSON Feed) into
@@ -86,13 +154,26 @@ func ParseFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error) {
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		return parseJSONFeed(data, feedTitle, feedURL)
 	}
-	if items, ok := tryRSS(data, feedTitle, feedURL); ok {
-		return items, nil
-	}
-	if items, ok := tryAtom(data, feedTitle, feedURL); ok {
+	dec := xml.NewDecoder(bytes.NewReader(trimmed))
+	if items, ok := decodeXMLFeed(dec, feedTitle, feedURL, nil); ok {
 		return items, nil
 	}
 	return nil, fmt.Errorf("rss: unrecognized feed format (expected RSS, Atom, or JSON Feed)")
+}
+
+func decodeXMLFeed(dec *xml.Decoder, feedTitle, feedURL string, stop *feedStop) ([]model.Item, bool) {
+	root, err := nextXMLElement(dec)
+	if err != nil {
+		return nil, false
+	}
+	switch {
+	case root.Name.Local == "rss":
+		return parseRSSRoot(dec, root, feedTitle, feedURL, stop)
+	case root.Name.Local == "feed" && root.Name.Space == atomNamespace:
+		return parseAtomRoot(dec, root, feedTitle, feedURL, stop)
+	default:
+		return nil, false
+	}
 }
 
 type rssItemDoc struct {
@@ -156,14 +237,14 @@ func rssItemFromDoc(ri rssItemDoc, title, feedURL string, now time.Time) (model.
 	}, true
 }
 
-func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time) ([]model.Item, string, bool, bool) {
+func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time, stop *feedStop) ([]model.Item, string, bool, bool, bool) {
 	title := ""
 	items := make([]model.Item, 0)
 	hasItem := false
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return nil, "", false, false
+			return nil, "", false, false, false
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -171,7 +252,7 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time)
 			case "title":
 				var raw string
 				if err := dec.DecodeElement(&raw, &t); err != nil {
-					return nil, "", false, false
+					return nil, "", false, false, false
 				}
 				if title == "" {
 					title = raw
@@ -180,7 +261,7 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time)
 				hasItem = true
 				var ri rssItemDoc
 				if err := dec.DecodeElement(&ri, &t); err != nil {
-					return nil, "", false, false
+					return nil, "", false, false, false
 				}
 				container := feedTitle
 				if container == "" {
@@ -188,10 +269,13 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time)
 				}
 				if it, ok := rssItemFromDoc(ri, container, feedURL, now); ok {
 					items = append(items, it)
+					if stop.hit(it.ExternalID) {
+						return items, title, hasItem, true, true
+					}
 				}
 			default:
 				if err := dec.Skip(); err != nil {
-					return nil, "", false, false
+					return nil, "", false, false, false
 				}
 			}
 		case xml.EndElement:
@@ -201,18 +285,13 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time)
 						items[i].Container = title
 					}
 				}
-				return items, title, hasItem, true
+				return items, title, hasItem, false, true
 			}
 		}
 	}
 }
 
-func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	root, err := nextXMLElement(dec)
-	if err != nil || root.Name.Local != "rss" {
-		return nil, false
-	}
+func parseRSSRoot(dec *xml.Decoder, root xml.StartElement, feedTitle, feedURL string, stop *feedStop) ([]model.Item, bool) {
 	now := time.Now()
 	var items []model.Item
 	title := ""
@@ -231,7 +310,7 @@ func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 				}
 				continue
 			}
-			parsed, channelTitle, channelHasItem, ok := parseRSSChannel(dec, feedTitle, feedURL, now)
+			parsed, channelTitle, channelHasItem, stopped, ok := parseRSSChannel(dec, feedTitle, feedURL, now, stop)
 			if !ok {
 				return nil, false
 			}
@@ -239,6 +318,14 @@ func tryRSS(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 			items = parsed
 			title = channelTitle
 			hasItem = channelHasItem
+			if stopped {
+				if feedTitle == "" && title != "" {
+					for i := range items {
+						items[i].Container = title
+					}
+				}
+				return items, true
+			}
 		case xml.EndElement:
 			if t.Name == root.Name {
 				if !hasChannel || title == "" && !hasItem {
@@ -315,12 +402,7 @@ func atomItemFromDoc(e atomEntryDoc, title, feedURL string, now time.Time) (mode
 	}, true
 }
 
-func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	root, err := nextXMLElement(dec)
-	if err != nil || root.Name.Local != "feed" || root.Name.Space != "http://www.w3.org/2005/Atom" {
-		return nil, false
-	}
+func parseAtomRoot(dec *xml.Decoder, root xml.StartElement, feedTitle, feedURL string, stop *feedStop) ([]model.Item, bool) {
 	now := time.Now()
 	docTitle := ""
 	items := make([]model.Item, 0)
@@ -353,6 +435,14 @@ func tryAtom(data []byte, feedTitle, feedURL string) ([]model.Item, bool) {
 				}
 				if it, ok := atomItemFromDoc(e, title, feedURL, now); ok {
 					items = append(items, it)
+					if stop.hit(it.ExternalID) {
+						if feedTitle == "" && docTitle != "" {
+							for i := range items {
+								items[i].Container = docTitle
+							}
+						}
+						return items, true
+					}
 				}
 			default:
 				if err := dec.Skip(); err != nil {
