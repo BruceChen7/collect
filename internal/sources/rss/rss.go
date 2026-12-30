@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	rssMaxFeedBytes = 16 << 20
-	rssKnownStopRun = 3
-	atomNamespace   = "http://www.w3.org/2005/Atom"
+	rssMaxFeedBytes    = 16 << 20
+	rssMaxItemsPerFeed = 100
+	rssKnownStopRun    = 1
+	atomNamespace      = "http://www.w3.org/2005/Atom"
 )
 
 type feedStop struct {
@@ -44,6 +45,14 @@ func (s *feedStop) hit(id string) bool {
 	}
 	s.run = 0
 	return false
+}
+
+func (s *feedStop) knownID(id string) bool {
+	if s == nil || s.known == nil {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	return id != "" && s.known(id)
 }
 
 // Feed is one subscribed feed plus its conditional-request state. The caller
@@ -237,6 +246,75 @@ func rssItemFromDoc(ri rssItemDoc, title, feedURL string, now time.Time) (model.
 	}, true
 }
 
+func parseRSSItemStream(dec *xml.Decoder, start xml.StartElement, feedURL string, stop *feedStop) (rssItemDoc, bool, bool) {
+	var doc rssItemDoc
+	known := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return doc, false, false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "title":
+				if err := dec.DecodeElement(&doc.Title, &t); err != nil {
+					return doc, false, false
+				}
+			case "link":
+				var raw string
+				if err := dec.DecodeElement(&raw, &t); err != nil {
+					return doc, false, false
+				}
+				doc.Link = raw
+				if strings.TrimSpace(doc.GUID) == "" {
+					known = stop.knownID(resolveFeedLink(feedURL, raw))
+				}
+			case "guid":
+				if err := dec.DecodeElement(&doc.GUID, &t); err != nil {
+					return doc, false, false
+				}
+				if strings.TrimSpace(doc.GUID) != "" {
+					known = stop.knownID(doc.GUID)
+				}
+			case "description":
+				if err := dec.DecodeElement(&doc.Description, &t); err != nil {
+					return doc, false, false
+				}
+			case "encoded":
+				if known {
+					return doc, true, true
+				}
+				if err := dec.DecodeElement(&doc.Encoded, &t); err != nil {
+					return doc, false, false
+				}
+			case "pubDate":
+				if err := dec.DecodeElement(&doc.PubDate, &t); err != nil {
+					return doc, false, false
+				}
+			case "author":
+				if err := dec.DecodeElement(&doc.Author, &t); err != nil {
+					return doc, false, false
+				}
+			case "category":
+				var category string
+				if err := dec.DecodeElement(&category, &t); err != nil {
+					return doc, false, false
+				}
+				doc.Categories = append(doc.Categories, category)
+			default:
+				if err := dec.Skip(); err != nil {
+					return doc, false, false
+				}
+			}
+		case xml.EndElement:
+			if t.Name == start.Name {
+				return doc, false, true
+			}
+		}
+	}
+}
+
 func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time, stop *feedStop) ([]model.Item, string, bool, bool, bool) {
 	title := ""
 	items := make([]model.Item, 0)
@@ -259,9 +337,12 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time,
 				}
 			case "item":
 				hasItem = true
-				var ri rssItemDoc
-				if err := dec.DecodeElement(&ri, &t); err != nil {
+				ri, earlyStopped, ok := parseRSSItemStream(dec, t, feedURL, stop)
+				if !ok {
 					return nil, "", false, false, false
+				}
+				if earlyStopped {
+					return items, title, hasItem, true, true
 				}
 				container := feedTitle
 				if container == "" {
@@ -269,7 +350,7 @@ func parseRSSChannel(dec *xml.Decoder, feedTitle, feedURL string, now time.Time,
 				}
 				if it, ok := rssItemFromDoc(ri, container, feedURL, now); ok {
 					items = append(items, it)
-					if stop.hit(it.ExternalID) {
+					if stop.hit(it.ExternalID) || len(items) >= rssMaxItemsPerFeed {
 						return items, title, hasItem, true, true
 					}
 				}
@@ -402,6 +483,96 @@ func atomItemFromDoc(e atomEntryDoc, title, feedURL string, now time.Time) (mode
 	}, true
 }
 
+func parseAtomEntryStream(dec *xml.Decoder, start xml.StartElement, feedURL string, stop *feedStop) (atomEntryDoc, bool, bool) {
+	var e atomEntryDoc
+	known := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return e, false, false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "title":
+				if err := dec.DecodeElement(&e.Title, &t); err != nil {
+					return e, false, false
+				}
+			case "id":
+				if err := dec.DecodeElement(&e.ID, &t); err != nil {
+					return e, false, false
+				}
+				if strings.TrimSpace(e.ID) != "" {
+					known = stop.knownID(e.ID)
+				}
+			case "link":
+				var link struct {
+					Rel  string `xml:"rel,attr"`
+					Href string `xml:"href,attr"`
+				}
+				if err := dec.DecodeElement(&link, &t); err != nil {
+					return e, false, false
+				}
+				e.Links = append(e.Links, struct {
+					Rel  string `xml:"rel,attr"`
+					Href string `xml:"href,attr"`
+				}{Rel: link.Rel, Href: link.Href})
+				if strings.TrimSpace(e.ID) == "" && (link.Rel == "" || link.Rel == "alternate") {
+					known = stop.knownID(resolveFeedLink(feedURL, link.Href))
+				}
+			case "summary":
+				if known {
+					return e, true, true
+				}
+				if err := dec.DecodeElement(&e.Summary, &t); err != nil {
+					return e, false, false
+				}
+			case "content":
+				if known {
+					return e, true, true
+				}
+				if err := dec.DecodeElement(&e.Content, &t); err != nil {
+					return e, false, false
+				}
+			case "updated":
+				if err := dec.DecodeElement(&e.Updated, &t); err != nil {
+					return e, false, false
+				}
+			case "published":
+				if err := dec.DecodeElement(&e.Published, &t); err != nil {
+					return e, false, false
+				}
+			case "author":
+				var author struct {
+					Name string `xml:"name"`
+				}
+				if err := dec.DecodeElement(&author, &t); err != nil {
+					return e, false, false
+				}
+				e.Author.Name = author.Name
+			case "category":
+				var category struct {
+					Term string `xml:"term,attr"`
+				}
+				if err := dec.DecodeElement(&category, &t); err != nil {
+					return e, false, false
+				}
+				e.Categories = append(e.Categories, struct {
+					Term string `xml:"term,attr"`
+				}{Term: category.Term})
+			default:
+				if err := dec.Skip(); err != nil {
+					return e, false, false
+				}
+			}
+		case xml.EndElement:
+			if t.Name == start.Name {
+				return e, false, true
+			}
+		}
+	}
+}
+
 func parseAtomRoot(dec *xml.Decoder, root xml.StartElement, feedTitle, feedURL string, stop *feedStop) ([]model.Item, bool) {
 	now := time.Now()
 	docTitle := ""
@@ -425,9 +596,17 @@ func parseAtomRoot(dec *xml.Decoder, root xml.StartElement, feedTitle, feedURL s
 				}
 			case "entry":
 				hasEntry = true
-				var e atomEntryDoc
-				if err := dec.DecodeElement(&e, &t); err != nil {
+				e, earlyStopped, ok := parseAtomEntryStream(dec, t, feedURL, stop)
+				if !ok {
 					return nil, false
+				}
+				if earlyStopped {
+					if feedTitle == "" && docTitle != "" {
+						for i := range items {
+							items[i].Container = docTitle
+						}
+					}
+					return items, true
 				}
 				title := feedTitle
 				if title == "" {
@@ -435,7 +614,7 @@ func parseAtomRoot(dec *xml.Decoder, root xml.StartElement, feedTitle, feedURL s
 				}
 				if it, ok := atomItemFromDoc(e, title, feedURL, now); ok {
 					items = append(items, it)
-					if stop.hit(it.ExternalID) {
+					if stop.hit(it.ExternalID) || len(items) >= rssMaxItemsPerFeed {
 						if feedTitle == "" && docTitle != "" {
 							for i := range items {
 								items[i].Container = docTitle
@@ -535,6 +714,9 @@ func parseJSONFeed(data []byte, feedTitle, feedURL string) ([]model.Item, error)
 			SavedAt:     parseFeedTime(ji.DatePublished),
 			SyncedAt:    now,
 		})
+		if len(items) >= rssMaxItemsPerFeed {
+			break
+		}
 	}
 	return items, nil
 }

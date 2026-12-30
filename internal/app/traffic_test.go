@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +155,83 @@ func TestMeteredNetworkSkipsBulkRSSEnrichmentAndResumesOnUnmetered(t *testing.T)
 	})
 	if got := calls.Load(); got == 0 {
 		t.Fatal("unmetered bulk enrichment did not run")
+	}
+}
+
+func TestRSSAutoSyncSnapshotRotatesOldestFeeds(t *testing.T) {
+	feeds := make([]feedSettings, 120)
+	for i := range feeds {
+		feeds[i] = feedSettings{URL: fmt.Sprintf("https://example.com/%d", i)}
+	}
+	for i := 0; i < 50; i++ {
+		feeds[i].LastSyncedAt = time.Unix(100, 0)
+	}
+	for i := 50; i < 100; i++ {
+		feeds[i].LastSyncedAt = time.Unix(200, 0)
+	}
+	for i := 100; i < 120; i++ {
+		feeds[i].LastSyncedAt = time.Unix(300, 0)
+	}
+	batch := rssAutoSyncSnapshot(feeds)
+	if len(batch) != rssAutoSyncFeedBatch {
+		t.Fatalf("batch = %d, want %d", len(batch), rssAutoSyncFeedBatch)
+	}
+	if batch[0].URL != feeds[0].URL || batch[len(batch)-1].URL != feeds[49].URL {
+		t.Fatalf("batch should start with the oldest feeds, got %q..%q", batch[0].URL, batch[len(batch)-1].URL)
+	}
+	small := feeds[:10]
+	if got := rssAutoSyncSnapshot(small); len(got) != len(small) {
+		t.Fatalf("small feed list should be returned unchanged, got %d", len(got))
+	}
+}
+
+func TestMobilePullToRefreshRotatesRSSBatch(t *testing.T) {
+	var requests atomic.Int32
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		mu.Lock()
+		seen[r.URL.Path]++
+		mu.Unlock()
+		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	root := func(cx *core.Scope) core.Node {
+		dataDir := cx.DataDir()
+		_ = os.MkdirAll(dataDir, 0o755)
+		feeds := make([]feedSettings, 120)
+		for i := range feeds {
+			feeds[i] = feedSettings{URL: fmt.Sprintf("%s/f%d", srv.URL, i), Title: fmt.Sprintf("Feed %d", i)}
+		}
+		_ = saveSettings(filepath.Join(dataDir, "settings.json"), settings{Feeds: feeds, FeedsSeeded: true})
+		return Root(cx)
+	}
+	app := nsgotest.Start(t, root, nsgotest.Size(390, 844))
+	waitText(t, app, "收件箱")
+	app.PullToRefresh("id:items")
+	app.WaitUntil(5*time.Second, func() bool {
+		return requests.Load() >= 50 && !app.Find("id:items").Scroll.Refreshing
+	})
+	if got := requests.Load(); got != 50 {
+		t.Fatalf("first pull refresh requests = %d, want 50", got)
+	}
+	app.PullToRefresh("id:items")
+	app.WaitUntil(5*time.Second, func() bool {
+		return requests.Load() >= 100 && !app.Find("id:items").Scroll.Refreshing
+	})
+	if got := requests.Load(); got != 100 {
+		t.Fatalf("second pull refresh requests = %d, want 100", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 100 {
+		t.Fatalf("unique feeds refreshed = %d, want 100 distinct feeds across two rotations", len(seen))
+	}
+	for path, n := range seen {
+		if n != 1 {
+			t.Fatalf("feed %s requested %d times, want 1", path, n)
+		}
 	}
 }

@@ -284,7 +284,7 @@ func rssIntervalCard(cx *core.Scope, pg page) core.Node {
 	})
 
 	title := pg.text("轮询间隔", 13, core.FontWeightSemibold, colors.Text)
-	desc := helperLine(cx, "到期后在后台同步全部订阅；0 = 关闭。Android 后台受系统电池策略限制。", pg.compact)
+	desc := helperLine(cx, "到期后后台与下拉刷新自动分批（每次最多 50 个订阅，优先最久未同步的）；0 = 关闭。侧栏手动同步始终刷新全部。Android 后台受系统电池策略限制。", pg.compact)
 	desc.Style.MaxWidth = core.Pt(310)
 
 	if pg.compact {
